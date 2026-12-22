@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#171d26"/>
+      <stop offset="100%" stop-color="#0b0e13"/>
+    </linearGradient>
+    <linearGradient id="arc" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="65%" stop-color="#22d3ee"/>
+      <stop offset="100%" stop-color="#f59e0b"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <circle cx="256" cy="264" r="168" fill="#11161d" stroke="#253041" stroke-width="6"/>
+  <!-- 儀表板弧形刻度 -->
+  <path d="M 134 334 A 140 140 0 1 1 378 334" fill="none" stroke="#263140" stroke-width="26" stroke-linecap="round"/>
+  <path d="M 134 334 A 140 140 0 0 1 356 172" fill="none" stroke="url(#arc)" stroke-width="26" stroke-linecap="round"/>
+  <!-- 橙色高亮區段 -->
+  <path d="M 356 172 A 140 140 0 0 1 378 334" fill="none" stroke="#f59e0b" stroke-width="26" stroke-linecap="round" opacity="0.92"/>
+  <!-- 指針 -->
+  <g transform="translate(256, 264) rotate(36)">
+    <polygon points="-10,18 0,-116 10,18" fill="#f59e0b"/>
+    <polygon points="-4,10 0,-110 4,10" fill="#fde68a"/>
+  </g>
+  <circle cx="256" cy="264" r="24" fill="#1f2937" stroke="#f59e0b" stroke-width="8"/>
+  <circle cx="256" cy="264" r="8" fill="#f8fafc"/>
+  <!-- 底部 km/L 簡潔橫線飾條 -->
+  <rect x="196" y="348" width="120" height="24" rx="12" fill="#1e293b"/>
+  <rect x="214" y="357" width="48" height="6" rx="3" fill="#38bdf8"/>
+  <rect x="270" y="357" width="28" height="6" rx="3" fill="#f59e0b"/>
+</svg>
