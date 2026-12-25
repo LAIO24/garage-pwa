@@ -18,7 +18,8 @@
     THEME: 'garage_pwa_theme',
     SELECTED_VEHICLE: 'garage_pwa_selected_vehicle',
     DEMO_DATA: 'garage_pwa_demo_data_v1',
-    DEMO_MODE: 'garage_pwa_demo_mode'
+    DEMO_MODE: 'garage_pwa_demo_mode',
+    AVG_KPL_RANGE: 'garage_pwa_avg_kpl_range'
   };
 
   var EXPENSE_CATEGORIES = ['全部', '保養', '維修', '稅金', '保險', '停車/過路', '改裝/美容', '其他'];
@@ -43,6 +44,7 @@
     activeTab: 'overview',
     activeSubtab: 'expenses',
     selectedExpCategory: '全部',
+    avgKplRange: 'all',
     lastFuelInputs: [], // 用於智慧三選二：記錄最近手動輸入的兩個欄位名稱
     charts: {
       fuelTrend: null,
@@ -329,13 +331,20 @@
       return l.vehicleId === vid;
     });
 
+    // 日期優先排序：先依 date 由舊到新；同日有效里程 (> 0) 排在前並由小到大；空白/<=0 排同日最後
     logs.sort(function (a, b) {
+      var aDate = String(a.date || '').trim();
+      var bDate = String(b.date || '').trim();
+      if (aDate && !bDate) return -1;
+      if (!aDate && bDate) return 1;
+      if (aDate && bDate && aDate !== bDate) return aDate < bDate ? -1 : 1;
       var ao = toNumOrNull(a.odometer);
       var bo = toNumOrNull(b.odometer);
-      if (ao !== null && bo === null) return -1;
-      if (ao === null && bo !== null) return 1;
-      if (ao !== null && bo !== null && ao !== bo) return ao - bo;
-      if ((a.date || '') !== (b.date || '')) return (a.date || '') < (b.date || '') ? -1 : 1;
+      var aValid = ao !== null && ao > 0;
+      var bValid = bo !== null && bo > 0;
+      if (aValid && !bValid) return -1;
+      if (!aValid && bValid) return 1;
+      if (aValid && bValid && ao !== bo) return ao - bo;
       if ((a.createdAt || '') !== (b.createdAt || '')) return (a.createdAt || '') < (b.createdAt || '') ? -1 : 1;
       return String(a.logId || '') < String(b.logId || '') ? -1 : 1;
     });
@@ -355,7 +364,8 @@
       item.kmPerLiter = '';
       item.costPerKm = '';
 
-      if (odo === null) {
+      if (odo === null || odo <= 0) {
+        // 空白或無效里程：不算油耗並重置計算基準
         lastFullOdo = null;
         pendingLiters = 0;
         pendingCost = 0;
@@ -385,16 +395,16 @@
       }
     });
 
-    // 同步最大里程
+    // 只從有效里程 (> 0) 中取最大值同步
     var maxOdo = null;
     logs.forEach(function (l) {
       var o = toNumOrNull(l.odometer);
-      if (o !== null && (maxOdo === null || o > maxOdo)) maxOdo = o;
+      if (o !== null && o > 0 && (maxOdo === null || o > maxOdo)) maxOdo = o;
     });
     (dataObj.expenses || []).forEach(function (ex) {
       if (ex.vehicleId !== vid) return;
       var o = toNumOrNull(ex.odometer);
-      if (o !== null && (maxOdo === null || o > maxOdo)) maxOdo = o;
+      if (o !== null && o > 0 && (maxOdo === null || o > maxOdo)) maxOdo = o;
     });
 
     if (maxOdo !== null) {
@@ -568,10 +578,20 @@
     return (state.data.fuelLogs || [])
       .filter(function (l) { return l.vehicleId === vehicleId; })
       .sort(function (a, b) {
-        var ao = toNumOrNull(a.odometer) || 0;
-        var bo = toNumOrNull(b.odometer) || 0;
-        if (ao !== bo) return ao - bo;
-        return String(a.date || '').localeCompare(String(b.date || ''));
+        var aDate = String(a.date || '').trim();
+        var bDate = String(b.date || '').trim();
+        if (aDate && !bDate) return -1;
+        if (!aDate && bDate) return 1;
+        if (aDate && bDate && aDate !== bDate) return aDate < bDate ? -1 : 1;
+        var ao = toNumOrNull(a.odometer);
+        var bo = toNumOrNull(b.odometer);
+        var aValid = ao !== null && ao > 0;
+        var bValid = bo !== null && bo > 0;
+        if (aValid && !bValid) return -1;
+        if (!aValid && bValid) return 1;
+        if (aValid && bValid && ao !== bo) return ao - bo;
+        if ((a.createdAt || '') !== (b.createdAt || '')) return (a.createdAt || '') < (b.createdAt || '') ? -1 : 1;
+        return String(a.logId || '') < String(b.logId || '') ? -1 : 1;
       });
   }
 
@@ -605,6 +625,49 @@
     return round2(best);
   }
 
+  function getAvgRangeStartDate(rangeKey, nowDate) {
+    var now = nowDate ? new Date(nowDate.getTime()) : new Date();
+    var today = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+    if (rangeKey === '3y') {
+      today.setFullYear(today.getFullYear() - 3);
+      return formatDateObj(today);
+    }
+    if (rangeKey === '1y') {
+      today.setFullYear(today.getFullYear() - 1);
+      return formatDateObj(today);
+    }
+    if (rangeKey === '6m') {
+      today.setMonth(today.getMonth() - 6);
+      return formatDateObj(today);
+    }
+    if (rangeKey === 'ytd') {
+      return today.getFullYear() + '-01-01';
+    }
+    return ''; // 'all'
+  }
+
+  /**
+   * 區間加權平均油耗：Σ tripDistance ÷ Σ (tripDistance / kmPerLiter)
+   */
+  function computeWeightedAvgKpl(logs, rangeKey, nowDate) {
+    var startYmd = getAvgRangeStartDate(rangeKey || 'all', nowDate);
+    var totalDist = 0;
+    var totalLiters = 0;
+    for (var i = 0; i < logs.length; i++) {
+      var l = logs[i];
+      var d = String(l.date || '').trim();
+      if (startYmd && (!d || d < startYmd)) continue;
+      var kpl = toNumOrNull(l.kmPerLiter);
+      var dist = toNumOrNull(l.tripDistance);
+      if (kpl !== null && kpl > 0 && dist !== null && dist > 0) {
+        totalDist += dist;
+        totalLiters += dist / kpl;
+      }
+    }
+    if (totalDist <= 0 || totalLiters <= 0) return null;
+    return round2(totalDist / totalLiters);
+  }
+
   function computeVehicleKpis(vehicle) {
     var fuelLogs = getVehicleFuelLogs(vehicle.vehicleId);
     var expenses = getVehicleExpenses(vehicle.vehicleId);
@@ -615,12 +678,17 @@
       return k !== null && k > 0;
     });
 
-    var avgKpl = null;
+    var allAvgKpl = computeWeightedAvgKpl(validKplLogs, 'all');
+    if (allAvgKpl === null && validKplLogs.length > 0) {
+      var sumKpl = validKplLogs.reduce(function (acc, l) { return acc + toNumOrNull(l.kmPerLiter); }, 0);
+      allAvgKpl = round2(sumKpl / validKplLogs.length);
+    }
+
+    var rangeAvgKpl = computeWeightedAvgKpl(validKplLogs, state.avgKplRange || 'all');
+
     var latestKpl = null;
     var prevKpl = null;
     if (validKplLogs.length > 0) {
-      var sumKpl = validKplLogs.reduce(function (acc, l) { return acc + toNumOrNull(l.kmPerLiter); }, 0);
-      avgKpl = round2(sumKpl / validKplLogs.length);
       latestKpl = toNumOrNull(validKplLogs[validKplLogs.length - 1].kmPerLiter);
       if (validKplLogs.length >= 2) {
         prevKpl = toNumOrNull(validKplLogs[validKplLogs.length - 2].kmPerLiter);
@@ -641,15 +709,15 @@
     var totalExpCost = expenses.reduce(function (acc, e) { return acc + (toNumOrNull(e.cost) || 0); }, 0);
     var totalAllCost = totalFuelCost + totalExpCost;
 
-    // 總記錄行駛里程：優先使用有效紀錄之 maxOdo - minOdo，否則加總 tripDistance
+    // 總記錄行駛里程：只收集 > 0 的有效里程，避免 0 / 空白里程汙染區間
     var allOdos = [];
     fuelLogs.forEach(function (l) {
       var o = toNumOrNull(l.odometer);
-      if (o !== null) allOdos.push(o);
+      if (o !== null && o > 0) allOdos.push(o);
     });
     expenses.forEach(function (e) {
       var o = toNumOrNull(e.odometer);
-      if (o !== null) allOdos.push(o);
+      if (o !== null && o > 0) allOdos.push(o);
     });
 
     var totalDistance = 0;
@@ -669,7 +737,9 @@
 
     return {
       currentOdo: currentOdo,
-      avgKpl: avgKpl,
+      avgKpl: rangeAvgKpl !== null ? rangeAvgKpl : allAvgKpl,
+      rangeAvgKpl: rangeAvgKpl,
+      allAvgKpl: allAvgKpl,
       latestKpl: latestKpl,
       prevKpl: prevKpl,
       avgCostPerKm: avgCostPerKm,
@@ -809,24 +879,39 @@
     var unit = getCurrencyUnitLabel();
 
     $('kpi-odometer').textContent = formatNumber(kpi.currentOdo, 0);
-    $('kpi-odometer-sub').textContent = 'km' + (vehicle.plateNo ? ' ・ ' + vehicle.plateNo : '');
+    $('kpi-odometer-sub').textContent = vehicle.plateNo ? vehicle.plateNo : '有效紀錄最大值';
 
-    $('kpi-avg-kpl').textContent = kpi.avgKpl !== null ? formatNumber(kpi.avgKpl, 2) : '--';
-    if (kpi.latestKpl !== null) {
-      var ref = kpi.prevKpl !== null ? kpi.prevKpl : kpi.avgKpl;
-      var diff = ref !== null ? round2(kpi.latestKpl - ref) : 0;
-      var deltaHtml = '';
-      if (diff > 0) deltaHtml = ' <span class="delta-up">▲ +' + formatNumber(diff, 2) + '</span>';
-      else if (diff < 0) deltaHtml = ' <span class="delta-down">▼ ' + formatNumber(diff, 2) + '</span>';
-      $('kpi-avg-kpl-sub').innerHTML = '最近 ' + formatNumber(kpi.latestKpl, 2) + ' km/L' + deltaHtml;
+    // 主視覺：最近油耗 + 與前一次有效油耗比較說明
+    $('kpi-latest-kpl').textContent = kpi.latestKpl !== null ? formatNumber(kpi.latestKpl, 2) : '--';
+    var deltaEl = $('kpi-latest-kpl-delta');
+    if (kpi.latestKpl !== null && kpi.prevKpl !== null) {
+      var diff = round2(kpi.latestKpl - kpi.prevKpl);
+      if (diff > 0) {
+        deltaEl.innerHTML = '<span class="delta-up">▲ +' + formatNumber(diff, 2) + ' km/L（比前一次省油）</span>';
+      } else if (diff < 0) {
+        deltaEl.innerHTML = '<span class="delta-down">▼ ' + formatNumber(diff, 2) + ' km/L（比前一次耗油）</span>';
+      } else {
+        deltaEl.innerHTML = '<span class="delta-flat">— 0.00 km/L（與前一次相同）</span>';
+      }
+    } else if (kpi.latestKpl !== null) {
+      deltaEl.textContent = '目前僅有 1 筆有效加滿油耗';
     } else {
-      $('kpi-avg-kpl-sub').textContent = '尚無有效加滿區間';
+      deltaEl.textContent = '尚無有效加滿區間';
     }
 
-    $('kpi-cost-per-km').textContent = kpi.avgCostPerKm !== null ? sym + formatNumber(kpi.avgCostPerKm, 2) : '--';
-    $('kpi-cost-per-km-sub').textContent = unit + '/km（油錢平均）';
+    // 副資訊：區間選單 + 加權平均油耗
+    var rangeSel = $('kpi-avg-range');
+    if (rangeSel) rangeSel.value = state.avgKplRange || 'all';
+    $('kpi-avg-kpl').textContent = kpi.rangeAvgKpl !== null
+      ? formatNumber(kpi.rangeAvgKpl, 2) + ' km/L'
+      : '-- km/L';
 
-    $('kpi-tco-per-km').textContent = kpi.tcoPerKm !== null ? sym + formatNumber(kpi.tcoPerKm, 2) : '--';
+    $('kpi-cost-per-km').textContent = kpi.avgCostPerKm !== null ? formatNumber(kpi.avgCostPerKm, 2) : '--';
+    $('kpi-cost-per-km-unit').textContent = unit + '/km';
+    $('kpi-cost-per-km-sub').textContent = '油錢平均';
+
+    $('kpi-tco-per-km').textContent = kpi.tcoPerKm !== null ? formatNumber(kpi.tcoPerKm, 2) : '--';
+    $('kpi-tco-per-km-unit').textContent = unit + '/km';
     $('kpi-tco-per-km-sub').textContent = kpi.totalDistance > 0
       ? '累積 ' + sym + formatNumber(kpi.totalAllCost, 0) + ' / ' + formatNumber(kpi.totalDistance, 0) + ' km'
       : '累積花費 ' + sym + formatNumber(kpi.totalAllCost, 0);
@@ -1172,10 +1257,14 @@
     container.innerHTML = logs.map(function (l) {
       var isFull = String(l.isFullTank || 'Y').toUpperCase() === 'Y';
       var isMissed = String(l.isMissedPrev || 'N').toUpperCase() === 'Y';
+      var odoNum = toNumOrNull(l.odometer);
+      var hasValidOdo = odoNum !== null && odoNum > 0;
       var kpl = toNumOrNull(l.kmPerLiter);
 
       var badgeHtml = '';
-      if (isMissed) {
+      if (!hasValidOdo) {
+        badgeHtml = '<span class="kpl-badge partial">僅計花費</span>';
+      } else if (isMissed) {
         badgeHtml = '<span class="kpl-badge missed">重置起點</span>';
       } else if (!isFull) {
         badgeHtml = '<span class="kpl-badge partial">未加滿暫存</span>';
@@ -1187,6 +1276,9 @@
 
       var tripVal = toNumOrNull(l.tripDistance);
       var tripText = tripVal !== null && tripVal > 0 ? '+' + formatNumber(tripVal, 1) + ' km' : '--';
+      var odoHtml = hasValidOdo
+        ? '<strong>' + formatNumber(odoNum, 0) + '</strong> <span style="display:inline">' + tripText + '</span>'
+        : '<span class="odo-missing">未填里程</span>';
 
       return (
         '<article class="fuel-card" data-edit-fuel="' + escapeHtml(l.logId) + '" role="button" tabindex="0">' +
@@ -1199,7 +1291,7 @@
         badgeHtml +
         '</div>' +
         '<div class="fuel-metrics-row">' +
-        '<div class="fuel-metric-cell"><span>總里程 / 區間</span><strong>' + formatNumber(l.odometer, 0) + '</strong> <span style="display:inline">' + tripText + '</span></div>' +
+        '<div class="fuel-metric-cell"><span>總里程 / 區間</span>' + odoHtml + '</div>' +
         '<div class="fuel-metric-cell"><span>公升數</span><strong>' + formatNumber(l.liters, 2) + ' L</strong></div>' +
         '<div class="fuel-metric-cell"><span>單價 / 總額</span><strong>' + sym + formatNumber(l.totalCost, 0) + '</strong> <span style="display:inline">(' + sym + formatNumber(l.unitPrice, 2) + ')</span></div>' +
         '</div>' +
@@ -1598,7 +1690,10 @@
     };
 
     if (!payload.vehicleId) { showToast('請選擇車輛', 'warn'); return; }
-    if (payload.odometer === null || payload.odometer < 0) { showToast('請輸入有效的總里程數', 'warn'); return; }
+    if (payload.odometer !== null && payload.odometer < 0) { showToast('里程數不可為負數', 'warn'); return; }
+    if (payload.odometer === null || payload.odometer <= 0) {
+      payload.odometer = '';
+    }
 
     // 確保前端也先補齊三選二缺漏欄位
     if (payload.totalCost === null && payload.unitPrice !== null && payload.liters !== null) {
@@ -2289,6 +2384,14 @@
     $('btn-export-json').addEventListener('click', exportBackupJson);
     $('btn-open-json-import').addEventListener('click', openJsonImportModal);
     $('btn-open-csv-import').addEventListener('click', openImportModal);
+    $('btn-recalculate-all').addEventListener('click', handleRecalculateAllClick);
+
+    // 總覽平均油耗區間切換
+    $('kpi-avg-range').addEventListener('change', function () {
+      state.avgKplRange = this.value || 'all';
+      storageSet(STORAGE_KEYS.AVG_KPL_RANGE, state.avgKplRange);
+      renderOverviewTab();
+    });
 
     // 匯入精靈事件綁定
     bindImportEvents();
@@ -4038,7 +4141,46 @@
     }
   }
 
+  function handleRecalculateAllClick() {
+    var btn = $('btn-recalculate-all');
+    if (btn.disabled) return;
+
+    if (state.isDemo) {
+      recalcAllLocalVehicles(state.data);
+      saveDemoData();
+      renderAll();
+      showToast('已重新計算全部車輛油耗（展示模式）', 'ok');
+      return;
+    }
+
+    if (!state.gasUrl) {
+      showToast('請先綁定 GAS 網址', 'warn');
+      return;
+    }
+
+    btn.disabled = true;
+    btn.textContent = '🔄 計算中...';
+    gasPost('recalculateAll', {})
+      .then(function (res) {
+        var count = res && res.vehicleCount ? res.vehicleCount : 0;
+        return syncFromServer(false).then(function () {
+          showToast('已完成 ' + count + ' 台車輛的油耗重算', 'ok');
+        });
+      })
+      .catch(function (err) {
+        showToast('重算失敗：' + err.message, 'err');
+      })
+      .finally(function () {
+        btn.disabled = false;
+        btn.textContent = '🔄 重新計算全部油耗';
+      });
+  }
+
   function init() {
+    var savedRange = storageGet(STORAGE_KEYS.AVG_KPL_RANGE);
+    if (['all', '3y', '1y', '6m', 'ytd'].indexOf(savedRange) !== -1) {
+      state.avgKplRange = savedRange;
+    }
     applyTheme(storageGet(STORAGE_KEYS.THEME) || 'dark');
     bindEvents();
     registerServiceWorker();

@@ -130,22 +130,46 @@
           <div class="kpi-grid">
             <article class="kpi-card kpi-cyan">
               <div class="kpi-label">目前總里程</div>
-              <div class="kpi-value" id="kpi-odometer">--</div>
-              <div class="kpi-sub" id="kpi-odometer-sub">km</div>
+              <div class="kpi-value-row">
+                <span class="kpi-value" id="kpi-odometer">--</span>
+                <span class="kpi-unit">km</span>
+              </div>
+              <div class="kpi-sub" id="kpi-odometer-sub">有效紀錄最大值</div>
             </article>
-            <article class="kpi-card kpi-amber">
-              <div class="kpi-label">平均油耗</div>
-              <div class="kpi-value" id="kpi-avg-kpl">--</div>
-              <div class="kpi-sub" id="kpi-avg-kpl-sub">尚無有效加滿區間</div>
+            <article class="kpi-card kpi-amber kpi-card-featured">
+              <div class="kpi-label">最近油耗</div>
+              <div class="kpi-value-row">
+                <span class="kpi-value" id="kpi-latest-kpl">--</span>
+                <span class="kpi-unit">km/L</span>
+              </div>
+              <div class="kpi-delta" id="kpi-latest-kpl-delta">尚無有效加滿區間</div>
+              <div class="kpi-avg-row">
+                <span class="kpi-avg-label">平均油耗</span>
+                <select id="kpi-avg-range" class="kpi-range-select" aria-label="選擇平均油耗計算區間">
+                  <option value="all">全部</option>
+                  <option value="3y">過去 3 年</option>
+                  <option value="1y">過去 1 年</option>
+                  <option value="6m">過去半年</option>
+                  <option value="ytd">今年</option>
+                </select>
+                <span class="kpi-avg-colon">：</span>
+                <strong class="kpi-avg-value" id="kpi-avg-kpl">-- km/L</strong>
+              </div>
             </article>
             <article class="kpi-card kpi-emerald">
               <div class="kpi-label">每公里油錢</div>
-              <div class="kpi-value" id="kpi-cost-per-km">--</div>
-              <div class="kpi-sub" id="kpi-cost-per-km-sub">NT$/km</div>
+              <div class="kpi-value-row">
+                <span class="kpi-value" id="kpi-cost-per-km">--</span>
+                <span class="kpi-unit" id="kpi-cost-per-km-unit">NT$/km</span>
+              </div>
+              <div class="kpi-sub" id="kpi-cost-per-km-sub">油錢平均</div>
             </article>
             <article class="kpi-card kpi-violet">
               <div class="kpi-label">真實持有成本</div>
-              <div class="kpi-value" id="kpi-tco-per-km">--</div>
+              <div class="kpi-value-row">
+                <span class="kpi-value" id="kpi-tco-per-km">--</span>
+                <span class="kpi-unit" id="kpi-tco-per-km-unit">NT$/km</span>
+              </div>
               <div class="kpi-sub" id="kpi-tco-per-km-sub">含加油・保養・稅保</div>
             </article>
           </div>
@@ -355,6 +379,9 @@
             <button id="btn-open-csv-import" class="btn btn-amber btn-block" type="button">
               📥 匯入機車小幫手 CSV
             </button>
+            <button id="btn-recalculate-all" class="btn btn-secondary btn-block" type="button">
+              🔄 重新計算全部油耗
+            </button>
           </div>
           <div class="settings-action-row">
             <div>
@@ -425,8 +452,8 @@
         </div>
         <div class="form-row-2">
           <div>
-            <label class="field-label" for="fuel-odometer">總里程 (km) *</label>
-            <input id="fuel-odometer" class="input" type="number" inputmode="decimal" step="0.01" min="0" placeholder="例如 12580" required>
+            <label class="field-label" for="fuel-odometer">目前總里程 (km)</label>
+            <input id="fuel-odometer" class="input" type="number" inputmode="decimal" step="0.01" min="0" placeholder="沒記到可留白（僅計花費、不算油耗）">
           </div>
           <div>
             <label class="field-label" for="fuel-type">油品 / 能源</label>

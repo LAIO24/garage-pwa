@@ -717,19 +717,100 @@ select.input {
   font-weight: 600;
 }
 
+.kpi-value-row {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 4px;
+}
+
 .kpi-value {
   font-size: 1.45rem;
   font-weight: 800;
   font-variant-numeric: tabular-nums;
-  margin-top: 4px;
   letter-spacing: -0.02em;
   line-height: 1.2;
+}
+
+.kpi-unit {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--text-sub);
+  letter-spacing: 0;
 }
 
 .kpi-cyan .kpi-value { color: var(--accent-cyan); }
 .kpi-amber .kpi-value { color: var(--accent-amber); }
 .kpi-emerald .kpi-value { color: var(--accent-emerald); }
 .kpi-violet .kpi-value { color: var(--accent-violet); }
+
+.kpi-card-featured {
+  grid-column: 1 / -1;
+}
+
+.kpi-card-featured .kpi-value {
+  font-size: 1.8rem;
+}
+
+.kpi-card-featured .kpi-unit {
+  font-size: 0.9rem;
+  color: var(--accent-amber);
+  opacity: 0.88;
+}
+
+.kpi-delta {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  margin-top: 5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.kpi-avg-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px solid var(--border);
+  font-size: 0.8rem;
+  color: var(--text-sub);
+  font-variant-numeric: tabular-nums;
+}
+
+.kpi-avg-label {
+  font-weight: 600;
+}
+
+.kpi-range-select {
+  appearance: auto;
+  min-height: 28px;
+  padding: 2px 7px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--text-main);
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.kpi-range-select:focus {
+  outline: none;
+  border-color: var(--accent-amber);
+}
+
+.kpi-avg-colon {
+  color: var(--text-muted);
+  margin-left: -2px;
+}
+
+.kpi-avg-value {
+  color: var(--text-main);
+  font-weight: 800;
+}
 
 .kpi-sub {
   font-size: 0.74rem;
@@ -740,6 +821,13 @@ select.input {
 
 .delta-up { color: var(--accent-emerald); font-weight: 700; }
 .delta-down { color: var(--accent-red); font-weight: 700; }
+.delta-flat { color: var(--text-muted); font-weight: 700; }
+
+.odo-missing {
+  color: var(--text-muted);
+  font-weight: 600;
+  font-size: 0.82rem;
+}
 
 .section-block {
   margin-top: 18px;
@@ -1505,7 +1593,11 @@ select.input {
 /* ==================== 桌面版 RWD 排版強化 ==================== */
 @media (min-width: 640px) {
   .kpi-grid {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .kpi-card-featured {
+    grid-column: 1 / -1;
   }
 
   .charts-grid {
