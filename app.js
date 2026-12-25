@@ -3232,7 +3232,7 @@
             '<tr class="' + (rec.isDuplicate ? 'is-dup' : '') + '">' +
             '<td>' + badge + '</td>' +
             '<td>' + escapeHtml(d.date || '--') + '</td>' +
-            '<td>' + (d.odometer !== '' ? formatNumber(d.odometer, 0) : '--') + '</td>' +
+            '<td>' + (d.odometer !== '' ? formatNumber(d.odometer, 0) : '<span class="odo-missing">未填里程</span>') + '</td>' +
             '<td>' + escapeHtml(d.fuelType || '--') + '</td>' +
             '<td>' + (d.unitPrice !== '' ? sym + formatNumber(d.unitPrice, 2) : '--') + '</td>' +
             '<td>' + (d.liters !== '' ? formatNumber(d.liters, 2) : '--') + '</td>' +
@@ -3572,56 +3572,40 @@
   function getGeminiPrompt(importType) {
     if (importType === 'expense') {
       return [
-        '請幫我辨識這幾張 App（Drivvo / 機車小幫手）的「保養／維修／支出」截圖，整理成一個純 JSON 陣列（array）。',
-        '規則：',
-        '1. 每筆物件只包含以下欄位：date, odometer, category, item, cost, shop, note',
-        '2. date 格式一律為 YYYY-MM-DD',
-        '3. odometer、cost 請填純數字（不要千分位逗號、幣別符號或單位；若截圖沒有里程則填 null）',
-        '4. category 只能填以下其中之一：保養、維修、稅金、保險、停車/過路、改裝/美容、其他',
-        '5. shop 或 note 若無資料請填 ""',
-        '6. 請只輸出 ```json ... ``` 程式碼區塊，不要附加其他說明文字。',
+        '請辨識我上傳的 Drivvo「保養／維修／費用」截圖，將畫面中所有紀錄整理成 **100% 合法的純 JSON 陣列**（不要加 `//` 註解或尾隨逗號），嚴格對應以下欄位：',
         '',
-        '格式範例：',
-        '```json',
-        '[',
-        '  {',
-        '    "date": "2026-01-15",',
-        '    "odometer": 12500,',
-        '    "category": "保養",',
-        '    "item": "更換機油",',
-        '    "cost": 350,',
-        '    "shop": "",',
-        '    "note": ""',
-        '  }',
-        ']',
-        '```'
+        '- `date`：日期，格式統一轉為 `YYYY-MM-DD`。',
+        '- `odometer`：當時總里程數（純數字，去掉逗號與 `km`；若未顯示則填 `""`）。',
+        '- `category`：分類，**只能**從以下 7 項中挑選最符合的填入：`"保養"`、`"維修"`、`"稅金"`、`"保險"`、`"停車/過路"`、`"改裝/美容"`、`"其他"`。',
+        '- `item`：具體項目名稱（例如：`機油`、`輪胎`、`強制險`、`牌照稅`、`洗車`）。',
+        '- `cost`：花費金額（純數字，去掉貨幣符號與逗號）。',
+        '- `shop`：保養廠、車行或地點名稱（無則填 `""`）。',
+        '- `note`：詳細備註內容（無則填 `""`）。',
+        '',
+        '**嚴格規則：**',
+        '1. 若同一筆紀錄包含多個細項且有各自金額，可拆成多筆；若只有一筆總金額，請將細項寫在 `note` 中。',
+        '2. 依日期由舊到新排序，並自動去除多張截圖重疊到的重複紀錄。',
+        '3. 請直接輸出 ```json [ ... ] ``` 格式。'
       ].join('\n');
     }
 
     return [
-      '請幫我辨識這幾張 App（Drivvo / 機車小幫手）的「加油紀錄」截圖，整理成一個純 JSON 陣列（array）。',
-      '規則：',
-      '1. 每筆物件只包含以下欄位：date, odometer, unitPrice, liters, totalCost, isFullTank, note',
-      '2. date 格式一律為 YYYY-MM-DD',
-      '3. odometer、unitPrice、liters、totalCost 請填純數字（不要千分位逗號、幣別符號或單位；無法判斷填 null）',
-      '4. isFullTank 若為加滿填 "Y"，未加滿填 "N"（無法判斷預設 "Y"）',
-      '5. note 若無資料請填 ""',
-      '6. 請只輸出 ```json ... ``` 程式碼區塊，不要附加其他說明文字。',
+      '請辨識我上傳的 Drivvo「加油紀錄」截圖，將畫面中所有加油明細整理成 **100% 合法的純 JSON 陣列**（不要加 `//` 註解或尾隨逗號），嚴格對應以下欄位：',
       '',
-      '格式範例：',
-      '```json',
-      '[',
-      '  {',
-      '    "date": "2026-01-15",',
-      '    "odometer": 12580,',
-      '    "unitPrice": 29.5,',
-      '    "liters": 4.25,',
-      '    "totalCost": 125,',
-      '    "isFullTank": "Y",',
-      '    "note": ""',
-      '  }',
-      ']',
-      '```'
+      '- `date`：日期，格式統一轉為 `YYYY-MM-DD`（若截圖沒顯示年份，請依時間順序合理推斷或標註）。',
+      '- `odometer`：總里程數（純數字，去掉逗號與 `km`；若畫面未顯示里程則填 `""`）。',
+      '- `fuelType`：油品，簡化為 `"92"`、`"95"`、`"98"`、`"柴油"` 或 `"電車"`（看不出則預設 `"95"`）。',
+      '- `unitPrice`：每公升單價（數字，保留小數點後兩位；若畫面沒寫但有總金額與公升數，請自動用 `totalCost / liters` 算出）。',
+      '- `liters`：加油公升數（數字，保留小數點後兩位；若畫面沒寫但有總金額與單價，請自動用 `totalCost / unitPrice` 算出）。',
+      '- `totalCost`：本次加油總金額（數字）。',
+      '- `isFullTank`：是否加滿，畫面有加滿標記或未特別標註未加滿時填 `"Y"`，明確標示未加滿／部分加油填 `"N"`。',
+      '- `isMissedPrev`：是否漏記前一次，預設填 `"N"`；若畫面有標記漏記則填 `"Y"`。',
+      '- `note`：備註或加油站名稱（無則填 `""`）。',
+      '',
+      '**嚴格規則：**',
+      '1. 依日期由舊到新排序，並自動去除多張截圖重疊滑動到的重複紀錄。',
+      '2. 禁止腦補畫面中不存在的數字。',
+      '3. 請直接輸出 ```json [ ... ] ``` 格式。'
     ].join('\n');
   }
 
@@ -3772,16 +3756,17 @@
         var isFullTank = parseCsvBoolYN(obj.isFullTank !== undefined ? obj.isFullTank : obj.fullTank, 'Y');
         var isMissedPrev = parseCsvBoolYN(obj.isMissedPrev, 'N');
         var fuelType = normalizeFuelTypeValue(obj.fuelType, defaultFuel);
-        var isInvalid = !dateStr || odo === null || odo < 0;
+        var cleanOdo = (odo !== null && odo > 0) ? round2(odo) : '';
+        var isInvalid = !dateStr || (odo !== null && odo < 0);
 
         return {
           isInvalid: isInvalid,
           isDuplicate: false,
-          reason: !dateStr ? '日期無效' : (odo === null || odo < 0 ? '里程無效' : ''),
+          reason: !dateStr ? '日期無效' : (odo !== null && odo < 0 ? '里程無效' : ''),
           data: {
             vehicleId: vehicleId,
             date: dateStr,
-            odometer: odo !== null ? round2(odo) : '',
+            odometer: cleanOdo,
             fuelType: fuelType,
             unitPrice: unitPrice !== null ? round2(unitPrice) : '',
             liters: liters !== null ? round2(liters) : '',
@@ -3821,6 +3806,15 @@
     });
   }
 
+  function makeFuelDedupKey(vehicleId, date, odometer, totalCost) {
+    var odoNum = toNumOrNull(odometer);
+    if (odoNum !== null && odoNum > 0) {
+      return vehicleId + '|' + (date || '') + '|' + round2(odoNum);
+    }
+    var costNum = toNumOrNull(totalCost);
+    return vehicleId + '|' + (date || '') + '|NO_ODO|' + round2(costNum !== null ? costNum : 0);
+  }
+
   function refreshJsonDuplicateFlags() {
     var type = jsonImportState.importType;
     var vehicleId = jsonImportState.vehicleId;
@@ -3828,7 +3822,7 @@
     if (type === 'fuel') {
       (state.data.fuelLogs || []).forEach(function (l) {
         if (l.vehicleId !== vehicleId) return;
-        existingKeys[makeDuplicateKey('fuel', vehicleId, l.date, l.odometer, '')] = true;
+        existingKeys[makeFuelDedupKey(vehicleId, l.date, l.odometer, l.totalCost)] = true;
       });
     } else {
       (state.data.expenses || []).forEach(function (ex) {
@@ -3843,7 +3837,9 @@
         rec.isDuplicate = false;
         return;
       }
-      var key = makeDuplicateKey(type, vehicleId, rec.data.date, rec.data.odometer, rec.data.item);
+      var key = type === 'fuel'
+        ? makeFuelDedupKey(vehicleId, rec.data.date, rec.data.odometer, rec.data.totalCost)
+        : makeDuplicateKey('expense', vehicleId, rec.data.date, rec.data.odometer, rec.data.item);
       rec.isDuplicate = Boolean(existingKeys[key]) || Boolean(seen[key]);
       seen[key] = true;
     });
@@ -3947,7 +3943,7 @@
             '<tr class="' + (rec.isDuplicate && jsonImportState.skipDuplicates ? 'is-dup' : '') + '">' +
             '<td>' + badge + '</td>' +
             '<td>' + escapeHtml(d.date || '--') + '</td>' +
-            '<td>' + (d.odometer !== '' ? formatNumber(d.odometer, 0) : '--') + '</td>' +
+            '<td>' + (d.odometer !== '' ? formatNumber(d.odometer, 0) : '<span class="odo-missing">未填里程</span>') + '</td>' +
             '<td>' + (d.unitPrice !== '' ? sym + formatNumber(d.unitPrice, 2) : '--') + '</td>' +
             '<td>' + (d.liters !== '' ? formatNumber(d.liters, 2) : '--') + '</td>' +
             '<td>' + (d.totalCost !== '' ? sym + formatNumber(d.totalCost, 0) : '--') + '</td>' +
@@ -3973,7 +3969,7 @@
             '<tr class="' + (rec.isDuplicate && jsonImportState.skipDuplicates ? 'is-dup' : '') + '">' +
             '<td>' + badge + '</td>' +
             '<td>' + escapeHtml(d.date || '--') + '</td>' +
-            '<td>' + (d.odometer !== '' ? formatNumber(d.odometer, 0) : '--') + '</td>' +
+            '<td>' + (d.odometer !== '' ? formatNumber(d.odometer, 0) : '<span class="odo-missing">未填里程</span>') + '</td>' +
             '<td>' + escapeHtml(d.category) + '</td>' +
             '<td>' + escapeHtml(d.item || '--') + '</td>' +
             '<td>' + sym + formatNumber(d.cost, 0) + '</td>' +
