@@ -674,6 +674,9 @@ function doPost(e) {
       case 'saveSettings':
         result = handleSaveSettings_(ss, data, payload);
         break;
+      case 'batchImport':
+        result = handleBatchImport_(ss, tz, data);
+        break;
       default:
         return jsonResponse_({ ok: false, error: '不支援的 POST action: ' + action });
     }
@@ -1130,6 +1133,142 @@ function handleSaveSettings_(ss, data, rawPayload) {
   }
 
   return { settings: settingsMap, updatedCount: incomingList.length };
+}
+
+/**
+ * 批次匯入加油紀錄或保養支出紀錄（單次 setValues 寫入，最後統一重算油耗與最大里程）。
+ * 參數：{ importType: 'fuel' | 'expense', vehicleId, records: [...], recalculate: true/false }
+ */
+function handleBatchImport_(ss, tz, data) {
+  var importType = String(data.importType || 'fuel').trim().toLowerCase();
+  var vehicleId = String(data.vehicleId || '').trim();
+  var records = Array.isArray(data.records) ? data.records : [];
+  var shouldRecalc = data.recalculate !== false;
+
+  if (!vehicleId) {
+    throw new Error('缺少 vehicleId');
+  }
+  if (importType !== 'fuel' && importType !== 'expense') {
+    throw new Error('不支援的匯入類型：' + importType);
+  }
+  if (records.length === 0) {
+    return {
+      importedCount: 0,
+      skippedCount: 0,
+      importType: importType,
+      vehicleId: vehicleId,
+      recalculated: false,
+      currentOdometer: null
+    };
+  }
+
+  var now = nowIso_();
+  var sheetName = importType === 'fuel' ? SHEETS.FUEL : SHEETS.EXPENSES;
+  var sheet = ss.getSheetByName(sheetName);
+  var headers = getSheetHeaders_(sheet);
+  var rowsToAppend = [];
+  var skippedCount = 0;
+
+  for (var i = 0; i < records.length; i++) {
+    var rec = records[i];
+    if (!rec || typeof rec !== 'object') {
+      skippedCount++;
+      continue;
+    }
+
+    var dateStr = formatDateYmd_(rec.date, tz) || todayYmd_(tz);
+
+    if (importType === 'fuel') {
+      var odometer = toNumberOrNull_(rec.odometer);
+      if (odometer === null || odometer < 0) {
+        skippedCount++;
+        continue;
+      }
+
+      var unitPrice = toNumberOrNull_(rec.unitPrice);
+      var liters = toNumberOrNull_(rec.liters);
+      var totalCost = toNumberOrNull_(rec.totalCost);
+
+      // 三選二自動互補
+      if (totalCost === null && unitPrice !== null && liters !== null) {
+        totalCost = round2_(unitPrice * liters);
+      } else if (liters === null && totalCost !== null && unitPrice !== null && unitPrice > 0) {
+        liters = round2_(totalCost / unitPrice);
+      } else if (unitPrice === null && totalCost !== null && liters !== null && liters > 0) {
+        unitPrice = round2_(totalCost / liters);
+      }
+
+      var rawFuel = String(rec.fuelType || '').trim();
+      var fuelType = VALID_FUEL_TYPES.indexOf(rawFuel) !== -1 ? rawFuel : (rawFuel || '');
+
+      rowsToAppend.push(objectToRow_({
+        logId: String(rec.logId || '').trim() || generateId_('FUEL'),
+        vehicleId: vehicleId,
+        date: dateStr,
+        odometer: round2_(odometer),
+        fuelType: fuelType,
+        unitPrice: unitPrice !== null ? round2_(unitPrice) : '',
+        liters: liters !== null ? round2_(liters) : '',
+        totalCost: totalCost !== null ? round2_(totalCost) : '',
+        isFullTank: normalizeYN_(rec.isFullTank, 'Y'),
+        isMissedPrev: normalizeYN_(rec.isMissedPrev, 'N'),
+        tripDistance: '',
+        kmPerLiter: '',
+        costPerKm: '',
+        recordedBy: String(rec.recordedBy || '').trim(),
+        note: String(rec.note || '').trim(),
+        createdAt: now
+      }, headers));
+    } else {
+      var item = String(rec.item || '').trim();
+      if (!item) {
+        skippedCount++;
+        continue;
+      }
+      var rawCat = String(rec.category || '保養').trim();
+      var category = VALID_EXPENSE_CATEGORIES.indexOf(rawCat) !== -1 ? rawCat : '其他';
+      var expOdo = toNumberOrNull_(rec.odometer);
+      var expCost = toNumberOrNull_(rec.cost);
+
+      rowsToAppend.push(objectToRow_({
+        expId: String(rec.expId || '').trim() || generateId_('EXP'),
+        vehicleId: vehicleId,
+        date: dateStr,
+        odometer: expOdo !== null ? round2_(expOdo) : '',
+        category: category,
+        item: item,
+        cost: expCost !== null ? round2_(expCost) : 0,
+        shop: String(rec.shop || '').trim(),
+        recordedBy: String(rec.recordedBy || '').trim(),
+        note: String(rec.note || '').trim(),
+        createdAt: now
+      }, headers));
+    }
+  }
+
+  if (rowsToAppend.length > 0) {
+    var startRow = sheet.getLastRow() + 1;
+    sheet.getRange(startRow, 1, rowsToAppend.length, headers.length).setValues(rowsToAppend);
+  }
+
+  var currentOdo = null;
+  if (shouldRecalc) {
+    if (importType === 'fuel') {
+      var statsRes = recalculateVehicleFuelStats(vehicleId);
+      currentOdo = statsRes.currentOdometer;
+    } else {
+      currentOdo = syncVehicleCurrentOdometer_(ss, vehicleId);
+    }
+  }
+
+  return {
+    importedCount: rowsToAppend.length,
+    skippedCount: skippedCount,
+    importType: importType,
+    vehicleId: vehicleId,
+    recalculated: shouldRecalc,
+    currentOdometer: currentOdo
+  };
 }
 
 /**
