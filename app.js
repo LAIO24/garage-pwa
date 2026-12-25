@@ -881,22 +881,22 @@
     $('kpi-odometer').textContent = formatNumber(kpi.currentOdo, 0);
     $('kpi-odometer-sub').textContent = vehicle.plateNo ? vehicle.plateNo : '有效紀錄最大值';
 
-    // 主視覺：最近油耗 + 與前一次有效油耗比較說明
+    // 主視覺：最近油耗 + 與前一次有效油耗比較說明（單行緊湊）
     $('kpi-latest-kpl').textContent = kpi.latestKpl !== null ? formatNumber(kpi.latestKpl, 2) : '--';
     var deltaEl = $('kpi-latest-kpl-delta');
     if (kpi.latestKpl !== null && kpi.prevKpl !== null) {
       var diff = round2(kpi.latestKpl - kpi.prevKpl);
       if (diff > 0) {
-        deltaEl.innerHTML = '<span class="delta-up">▲ +' + formatNumber(diff, 2) + ' km/L（比前一次省油）</span>';
+        deltaEl.innerHTML = '<span class="delta-up">▲ +' + formatNumber(diff, 2) + '（比前次省油）</span>';
       } else if (diff < 0) {
-        deltaEl.innerHTML = '<span class="delta-down">▼ ' + formatNumber(diff, 2) + ' km/L（比前一次耗油）</span>';
+        deltaEl.innerHTML = '<span class="delta-down">▼ ' + formatNumber(diff, 2) + '（比前次耗油）</span>';
       } else {
-        deltaEl.innerHTML = '<span class="delta-flat">— 0.00 km/L（與前一次相同）</span>';
+        deltaEl.innerHTML = '<span class="delta-flat">— 0.00（與前次相同）</span>';
       }
     } else if (kpi.latestKpl !== null) {
-      deltaEl.textContent = '目前僅有 1 筆有效加滿油耗';
+      deltaEl.textContent = '首筆有效加滿';
     } else {
-      deltaEl.textContent = '尚無有效加滿區間';
+      deltaEl.textContent = '尚無有效加滿';
     }
 
     // 副資訊：區間選單 + 加權平均油耗

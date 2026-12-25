@@ -136,15 +136,15 @@
               </div>
               <div class="kpi-sub" id="kpi-odometer-sub">有效紀錄最大值</div>
             </article>
-            <article class="kpi-card kpi-amber kpi-card-featured">
+            <article class="kpi-card kpi-amber">
               <div class="kpi-label">最近油耗</div>
               <div class="kpi-value-row">
                 <span class="kpi-value" id="kpi-latest-kpl">--</span>
                 <span class="kpi-unit">km/L</span>
               </div>
-              <div class="kpi-delta" id="kpi-latest-kpl-delta">尚無有效加滿區間</div>
+              <div class="kpi-delta" id="kpi-latest-kpl-delta">尚無有效加滿</div>
               <div class="kpi-avg-row">
-                <span class="kpi-avg-label">平均油耗</span>
+                <span class="kpi-avg-text">平均油耗：<strong class="kpi-avg-value" id="kpi-avg-kpl">-- km/L</strong></span>
                 <select id="kpi-avg-range" class="kpi-range-select" aria-label="選擇平均油耗計算區間">
                   <option value="all">全部</option>
                   <option value="3y">過去 3 年</option>
@@ -152,8 +152,6 @@
                   <option value="6m">過去半年</option>
                   <option value="ytd">今年</option>
                 </select>
-                <span class="kpi-avg-colon">：</span>
-                <strong class="kpi-avg-value" id="kpi-avg-kpl">-- km/L</strong>
               </div>
             </article>
             <article class="kpi-card kpi-emerald">
