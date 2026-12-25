@@ -1944,3 +1944,13 @@ select.input {
 .btn-row-del:hover {
   background: var(--accent-red-soft);
 }
+
+.format-detect-badge {
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--accent-emerald-soft);
+  border: 1px solid rgba(34, 197, 94, 0.35);
+  color: var(--accent-emerald);
+  font-size: 0.82rem;
+  font-weight: 700;
+}

@@ -353,7 +353,7 @@
               📥 從 Drivvo 截圖 / JSON 匯入
             </button>
             <button id="btn-open-csv-import" class="btn btn-amber btn-block" type="button">
-              📄 匯入 Drivvo / 機車小幫手 CSV
+              📥 匯入機車小幫手 CSV
             </button>
           </div>
           <div class="settings-action-row">
@@ -701,22 +701,22 @@
       </form>
     </div>
 
-    <!-- CSV 匯入精靈 Modal（3 步驟） -->
+    <!-- 機車小幫手 CSV 匯入精靈 Modal（3 步驟） -->
     <div id="modal-import" class="modal modal-wide hidden" role="dialog" aria-modal="true" aria-labelledby="modal-import-title">
       <div class="modal-handle" aria-hidden="true"></div>
       <div class="modal-header">
-        <h2 id="modal-import-title">📥 匯入 Drivvo / 機車小幫手 CSV</h2>
+        <h2 id="modal-import-title">📥 匯入機車小幫手 CSV</h2>
         <button id="btn-import-close" class="icon-btn icon-btn-subtle" type="button" data-close-modal aria-label="關閉">✕</button>
       </div>
       <div class="modal-body">
         <!-- 3 步驟進度條 -->
         <ol class="wizard-steps" aria-label="匯入步驟">
-          <li class="wizard-step active" data-step="1"><span>1</span>車輛與類型</li>
-          <li class="wizard-step" data-step="2"><span>2</span>上傳與對應</li>
+          <li class="wizard-step active" data-step="1"><span>1</span>車輛與檔案</li>
+          <li class="wizard-step" data-step="2"><span>2</span>自動欄位對應</li>
           <li class="wizard-step" data-step="3"><span>3</span>預覽與匯入</li>
         </ol>
 
-        <!-- Step 1：選擇目標車輛與資料類型 -->
+        <!-- Step 1：選擇目標車輛、檔案類型與上傳 CSV -->
         <div id="import-step-1" class="import-step active">
           <div>
             <label class="field-label" for="import-vehicle-id">選擇目標車輛</label>
@@ -729,30 +729,21 @@
               <button type="button" class="import-type-card active" data-import-type="fuel">
                 <span class="type-icon">⛽</span>
                 <strong>加油紀錄</strong>
-                <small>02_加油紀錄</small>
+                <small>fuel_table.csv</small>
               </button>
               <button type="button" class="import-type-card" data-import-type="expense">
                 <span class="type-icon">🔧</span>
                 <strong>保養與支出</strong>
-                <small>03_保養與支出</small>
+                <small>maintain_table.csv</small>
               </button>
             </div>
           </div>
 
-          <p class="field-hint">提示：若 CSV 為 Drivvo 完整備份檔（含多個 <code>##</code> 區段），系統會自動擷取對應類型的區段資料。</p>
-
-          <div class="modal-footer">
-            <button id="btn-import-next-1" class="btn btn-primary btn-block" type="button">下一步：上傳 CSV 檔案 →</button>
-          </div>
-        </div>
-
-        <!-- Step 2：上傳 CSV 與智慧欄位對應 -->
-        <div id="import-step-2" class="import-step">
           <label class="file-dropzone" for="import-file-input">
             <input id="import-file-input" type="file" accept=".csv,text/csv">
             <span class="dropzone-icon">📄</span>
             <span class="dropzone-title" id="import-dropzone-title">點擊選擇 .csv 檔案</span>
-            <span class="dropzone-sub" id="import-file-meta">自動偵測 UTF-8 / Big5 編碼（不亂碼）</span>
+            <span class="dropzone-sub" id="import-file-meta">支援 fuel_table.csv / maintain_table.csv（自動去除 BOM 並偵測編碼）</span>
           </label>
 
           <div class="encoding-row">
@@ -764,18 +755,29 @@
             </select>
           </div>
 
+          <div class="modal-footer">
+            <button id="btn-import-next-1" class="btn btn-primary btn-block" type="button" disabled>下一步：檢查自動對應 →</button>
+          </div>
+        </div>
+
+        <!-- Step 2：自動欄位對應（專為機車小幫手設計，可微調） -->
+        <div id="import-step-2" class="import-step">
+          <div id="import-format-badge" class="format-detect-badge hidden"></div>
+
           <div id="import-section-row" class="encoding-row hidden">
-            <label class="field-label" for="import-section-select" style="margin-bottom:0">Drivvo 區段</label>
+            <label class="field-label" for="import-section-select" style="margin-bottom:0">CSV 區段</label>
             <select id="import-section-select" class="input input-sm"></select>
           </div>
 
           <div id="import-mapping-box" class="hidden">
             <div class="mapping-header">
-              <strong>智慧欄位對應</strong>
-              <span class="field-hint" style="margin:0">沒自動對到時可手動調整</span>
+              <strong>欄位對應確認</strong>
+              <span class="field-hint" style="margin:0">已自動匹配，可手動微調</span>
             </div>
             <div id="import-mapping-list" class="mapping-grid"></div>
           </div>
+
+          <p id="import-scooter-hint" class="field-hint hidden"></p>
 
           <div class="modal-footer">
             <button id="btn-import-prev-2" class="btn btn-secondary" type="button">← 上一步</button>
@@ -783,7 +785,7 @@
           </div>
         </div>
 
-        <!-- Step 3：預覽與防重複匯入 -->
+        <!-- Step 3：預覽與防重複批次匯入 -->
         <div id="import-step-3" class="import-step">
           <div id="import-summary-bar" class="mini-stats-bar mini-stats-4">
             <div class="mini-stat">
@@ -791,27 +793,20 @@
               <strong id="imp-stat-total">0</strong>
             </div>
             <div class="mini-stat">
-              <span class="mini-stat-label">將匯入</span>
+              <span class="mini-stat-label">預計匯入</span>
               <strong id="imp-stat-ready" class="text-ok">0</strong>
             </div>
             <div class="mini-stat">
-              <span class="mini-stat-label">重複資料</span>
+              <span class="mini-stat-label">重複略過</span>
               <strong id="imp-stat-dup" class="text-warn">0</strong>
             </div>
             <div class="mini-stat">
-              <span class="mini-stat-label">略過無效</span>
+              <span class="mini-stat-label">無效略過</span>
               <strong id="imp-stat-invalid" class="text-muted">0</strong>
             </div>
           </div>
 
-          <label class="toggle-row" for="import-skip-duplicates">
-            <div>
-              <div class="toggle-title">略過重複資料</div>
-              <div class="toggle-desc">自動比對「同一台車＋相同日期＋相同里程」</div>
-            </div>
-            <input id="import-skip-duplicates" class="switch-input" type="checkbox" checked>
-            <span class="switch-slider" aria-hidden="true"></span>
-          </label>
+          <p id="import-dup-rule-hint" class="field-hint" style="margin:0"></p>
 
           <div>
             <div class="preview-caption">轉換預覽（前 5 筆）</div>
@@ -830,7 +825,7 @@
 
           <div class="modal-footer">
             <button id="btn-import-prev-3" class="btn btn-secondary" type="button">← 上一步</button>
-            <button id="btn-import-confirm" class="btn btn-amber flex-1" type="button">確認匯入</button>
+            <button id="btn-import-confirm" class="btn btn-amber flex-1" type="button">確認批次匯入</button>
           </div>
         </div>
       </div>

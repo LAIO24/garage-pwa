@@ -2348,6 +2348,7 @@
     step: 1,
     vehicleId: '',
     importType: 'fuel',
+    detectedFormat: '', // 'scooter_fuel' | 'scooter_maintain' | 'generic'
     fileName: '',
     rawBuffer: null,
     encodingMode: 'auto',
@@ -2358,7 +2359,6 @@
     rows: [],
     mapping: {},
     parsedRecords: [],
-    skipDuplicates: true,
     isImporting: false
   };
 
@@ -2516,7 +2516,54 @@
     return String(s || '').toLowerCase().replace(/[\s_\-()（）/\\]/g, '').trim();
   }
 
+  function detectScooterCsvFormat(headers, importType) {
+    var set = {};
+    headers.forEach(function (h) {
+      set[String(h || '').trim().toLowerCase()] = true;
+    });
+    if (set.dollar && set.km && set.liter && set.volume && set.date) {
+      return 'scooter_fuel';
+    }
+    if (set.dollar && set.category && set.km && set.date && (set.brand || set.reminder || set.reminder_km || set.category_uuid)) {
+      return 'scooter_maintain';
+    }
+    if (importType === 'fuel' && set.dollar && set.km && set.date && set.liter) {
+      return 'scooter_fuel';
+    }
+    return 'generic';
+  }
+
   function autoMapCsvHeaders(headers, importType) {
+    var lowerIndex = {};
+    headers.forEach(function (h, idx) {
+      lowerIndex[String(h || '').trim().toLowerCase()] = idx;
+    });
+
+    // 專為機車小幫手 SQLite 匯出的 fuel_table.csv / maintain_table.csv 精準對應
+    var fmt = detectScooterCsvFormat(headers, importType);
+    if (fmt === 'scooter_fuel' && importType === 'fuel') {
+      var fuelMap = {};
+      if (lowerIndex.date !== undefined) fuelMap.date = lowerIndex.date;
+      if (lowerIndex.km !== undefined) fuelMap.odometer = lowerIndex.km;
+      if (lowerIndex.dollar !== undefined) fuelMap.totalCost = lowerIndex.dollar;
+      if (lowerIndex.category !== undefined) fuelMap.fuelType = lowerIndex.category;
+      if (lowerIndex.liter !== undefined) fuelMap.unitPrice = lowerIndex.liter;
+      if (lowerIndex.volume !== undefined) fuelMap.liters = lowerIndex.volume;
+      if (lowerIndex.note !== undefined) fuelMap.note = lowerIndex.note;
+      return fuelMap;
+    }
+
+    if (fmt === 'scooter_maintain' && importType === 'expense') {
+      var maintMap = {};
+      if (lowerIndex.date !== undefined) maintMap.date = lowerIndex.date;
+      if (lowerIndex.km !== undefined) maintMap.odometer = lowerIndex.km;
+      if (lowerIndex.category !== undefined) maintMap.item = lowerIndex.category;
+      if (lowerIndex.dollar !== undefined) maintMap.cost = lowerIndex.dollar;
+      if (lowerIndex.brand !== undefined) maintMap.shop = lowerIndex.brand;
+      if (lowerIndex.note !== undefined) maintMap.note = lowerIndex.note;
+      return maintMap;
+    }
+
     var defs = IMPORT_FIELD_DEFS[importType] || [];
     var normHeaders = headers.map(normalizeHeaderToken);
     var mapping = {};
@@ -2577,6 +2624,16 @@
   function parseCsvDate(raw, slashOrder) {
     var s = String(raw || '').trim();
     if (!s) return '';
+
+    // 0. Unix 時間戳（秒或毫秒，常見於 SQLite 匯出）
+    if (/^\d{10,13}$/.test(s)) {
+      var ts = Number(s);
+      if (s.length === 10) ts *= 1000;
+      var tsDate = new Date(ts);
+      if (!isNaN(tsDate.getTime())) {
+        return formatDateObj(tsDate);
+      }
+    }
 
     // 1. YYYY-MM-DD / YYYY/M/D / YYYY.M.D（可含時間）
     var mYmd = s.match(/^(\d{4})[-\/\.](\d{1,2})[-\/\.](\d{1,2})/);
@@ -2642,19 +2699,72 @@
     return defaultVal;
   }
 
-  function inferExpenseCategory(rawCat, rawItem) {
-    var combined = (String(rawCat || '') + ' ' + String(rawItem || '')).toLowerCase();
-    var valid = ['保養', '維修', '稅金', '保險', '停車/過路', '改裝/美容', '其他'];
+  /**
+   * 機車小幫手 maintain_table.csv 專用自動歸類規則。
+   */
+  function classifyScooterMaintainCategory(rawItem, note) {
+    var item = String(rawItem || '').trim();
+    var noteStr = String(note || '').trim();
+    if (item === '停車費') return '停車/過路';
+    if (item === '洗車') return '改裝/美容';
+    if (item === '費用') {
+      if (/保險|強制險/.test(noteStr)) return '保險';
+      if (/稅/.test(noteStr)) return '稅金';
+      return '其他';
+    }
+    return '保養';
+  }
+
+  function inferExpenseCategory(rawCat, rawItem, note) {
     var direct = String(rawCat || '').trim();
+    var valid = ['保養', '維修', '稅金', '保險', '停車/過路', '改裝/美容', '其他'];
     if (valid.indexOf(direct) !== -1) return direct;
 
+    var itemText = String(rawItem || '').trim();
+    if (itemText === '停車費' || itemText === '洗車' || itemText === '費用') {
+      return classifyScooterMaintainCategory(itemText, note);
+    }
+
+    var combined = (direct + ' ' + itemText + ' ' + String(note || '')).toLowerCase();
     if (/稅|tax|牌照|燃料/.test(combined)) return '稅金';
     if (/保險|insurance|強制險|任意險|第三責任/.test(combined)) return '保險';
     if (/停車|過路|park|toll|etag|通行/.test(combined)) return '停車/過路';
     if (/洗車|打蠟|美容|改裝|貼膜|wax|wash|polish/.test(combined)) return '改裝/美容';
-    if (/維修|修理|爆胎|破胎|故障|斷|漏|repair|fix|replace|電瓶|煞車皮/.test(combined)) return '維修';
-    if (/保養|機油|齒輪油|空濾|濾芯|火星塞|輪胎|皮帶|傳動|定保|service|oil|maintenance|filter/.test(combined)) return '保養';
+    if (/維修|修理|爆胎|破胎|故障|斷|漏|repair|fix/.test(combined)) return '維修';
+    if (/保養|機油|齒輪油|空濾|濾芯|火星塞|輪胎|皮帶|傳動|煞車皮|電瓶|定保|service|oil|maintenance|filter/.test(combined)) return '保養';
     return '其他';
+  }
+
+  /**
+   * 機車小幫手 fuel_table.csv 智慧判斷單價 (liter) 與公升數 (volume)：
+   * - 若偵測到 unitPrice < 15 && liters > 15，自動對調確保公升數與單價正確。
+   * - 若公升數為空或 <= 0，自動以 totalCost / unitPrice 反推。
+   * - 其餘缺漏欄位依三選二自動補齊。
+   */
+  function resolveSmartFuelNumbers(rawUnitPrice, rawLiters, rawTotalCost) {
+    var unitPrice = rawUnitPrice;
+    var liters = rawLiters;
+    var totalCost = rawTotalCost;
+
+    if (unitPrice !== null && liters !== null && unitPrice > 0 && liters > 0 && unitPrice < 15 && liters > 15) {
+      var tmp = unitPrice;
+      unitPrice = liters;
+      liters = tmp;
+    }
+
+    if ((liters === null || liters <= 0) && totalCost !== null && unitPrice !== null && unitPrice > 0) {
+      liters = round2(totalCost / unitPrice);
+    } else if (totalCost === null && unitPrice !== null && liters !== null) {
+      totalCost = round2(unitPrice * liters);
+    } else if ((unitPrice === null || unitPrice <= 0) && totalCost !== null && liters !== null && liters > 0) {
+      unitPrice = round2(totalCost / liters);
+    }
+
+    return {
+      unitPrice: unitPrice !== null ? round2(unitPrice) : '',
+      liters: liters !== null ? round2(liters) : '',
+      totalCost: totalCost !== null ? round2(totalCost) : ''
+    };
   }
 
   function normalizeFuelTypeValue(raw, fallback) {
@@ -2679,6 +2789,11 @@
     return vehicleId + '|' + (date || '') + '|NO_ODO|' + String(item || '').trim().toLowerCase();
   }
 
+  function makeExpenseBatchDupKey(vehicleId, date, item, cost) {
+    var c = toNumOrNull(cost);
+    return vehicleId + '|' + (date || '') + '|' + String(item || '').trim() + '|' + round2(c !== null ? c : 0);
+  }
+
   function buildImportPreview() {
     var type = importState.importType;
     var vehicleId = importState.vehicleId;
@@ -2688,8 +2803,11 @@
     var targetVeh = (state.data.vehicles || []).find(function (v) { return v.vehicleId === vehicleId; });
     var defaultFuel = (targetVeh && targetVeh.fuelType) || '92';
     var slashOrder = detectSlashDateOrder(rows, map.date);
+    var isScooterMaintain = importState.detectedFormat === 'scooter_maintain';
 
-    // 建立現有紀錄防重複索引（同車＋同日期＋同里程）
+    // 建立現有紀錄防重複索引：
+    // - 加油紀錄：vehicleId + date + odometer
+    // - 保養與支出：vehicleId + date + item + cost
     var existingKeys = {};
     if (type === 'fuel') {
       (state.data.fuelLogs || []).forEach(function (l) {
@@ -2699,7 +2817,7 @@
     } else {
       (state.data.expenses || []).forEach(function (ex) {
         if (ex.vehicleId !== vehicleId) return;
-        existingKeys[makeDuplicateKey('expense', vehicleId, ex.date, ex.odometer, ex.item)] = true;
+        existingKeys[makeExpenseBatchDupKey(vehicleId, ex.date, ex.item, ex.cost)] = true;
       });
     }
 
@@ -2718,17 +2836,11 @@
       var note = String(getCell('note') || '').trim();
 
       if (type === 'fuel') {
-        var unitPrice = parseCsvNumber(getCell('unitPrice'));
-        var liters = parseCsvNumber(getCell('liters'));
-        var totalCost = parseCsvNumber(getCell('totalCost'));
-
-        if (totalCost === null && unitPrice !== null && liters !== null) {
-          totalCost = round2(unitPrice * liters);
-        } else if (liters === null && totalCost !== null && unitPrice !== null && unitPrice > 0) {
-          liters = round2(totalCost / unitPrice);
-        } else if (unitPrice === null && totalCost !== null && liters !== null && liters > 0) {
-          unitPrice = round2(totalCost / liters);
-        }
+        var smart = resolveSmartFuelNumbers(
+          parseCsvNumber(getCell('unitPrice')),
+          parseCsvNumber(getCell('liters')),
+          parseCsvNumber(getCell('totalCost'))
+        );
 
         var isFullTank = parseCsvBoolYN(getCell('isFullTank'), 'Y');
         var isMissedPrev = parseCsvBoolYN(getCell('isMissedPrev'), 'N');
@@ -2749,9 +2861,9 @@
             date: dateStr,
             odometer: odo !== null ? round2(odo) : '',
             fuelType: fuelType,
-            unitPrice: unitPrice !== null ? round2(unitPrice) : '',
-            liters: liters !== null ? round2(liters) : '',
-            totalCost: totalCost !== null ? round2(totalCost) : '',
+            unitPrice: smart.unitPrice,
+            liters: smart.liters,
+            totalCost: smart.totalCost,
             isFullTank: isFullTank,
             isMissedPrev: isMissedPrev,
             recordedBy: nickname,
@@ -2761,13 +2873,17 @@
       } else {
         var rawItem = String(getCell('item') || '').trim();
         var rawCat = String(getCell('category') || '').trim();
-        var category = inferExpenseCategory(rawCat, rawItem);
         var itemName = rawItem || (rawCat ? rawCat : '');
+        var category = isScooterMaintain && !rawCat
+          ? classifyScooterMaintainCategory(itemName, note)
+          : inferExpenseCategory(rawCat, itemName, note);
         var cost = parseCsvNumber(getCell('cost'));
+        var roundedCost = round2(cost !== null && cost >= 0 ? cost : 0);
         var shop = String(getCell('shop') || '').trim();
+        var safeOdo = odo !== null && odo >= 0 ? round2(odo) : 0;
 
         var isExpInvalid = !dateStr || !itemName;
-        var expDupKey = isExpInvalid ? '' : makeDuplicateKey('expense', vehicleId, dateStr, odo, itemName);
+        var expDupKey = isExpInvalid ? '' : makeExpenseBatchDupKey(vehicleId, dateStr, itemName, roundedCost);
         var isExpDup = !isExpInvalid && (Boolean(existingKeys[expDupKey]) || Boolean(seenInFile[expDupKey]));
         if (!isExpInvalid) seenInFile[expDupKey] = true;
 
@@ -2779,10 +2895,10 @@
           data: {
             vehicleId: vehicleId,
             date: dateStr,
-            odometer: odo !== null && odo >= 0 ? round2(odo) : '',
+            odometer: safeOdo,
             category: category,
             item: itemName,
-            cost: cost !== null && cost >= 0 ? round2(cost) : 0,
+            cost: roundedCost,
             shop: shop,
             recordedBy: nickname,
             note: note
@@ -2820,6 +2936,7 @@
     importState.step = 1;
     importState.vehicleId = state.selectedVehicleId || vehicles[0].vehicleId;
     importState.importType = 'fuel';
+    importState.detectedFormat = '';
     importState.fileName = '';
     importState.rawBuffer = null;
     importState.encodingMode = 'auto';
@@ -2830,7 +2947,6 @@
     importState.rows = [];
     importState.mapping = {};
     importState.parsedRecords = [];
-    importState.skipDuplicates = true;
     importState.isImporting = false;
 
     populateVehicleSelect($('import-vehicle-id'), importState.vehicleId);
@@ -2840,12 +2956,14 @@
 
     $('import-file-input').value = '';
     $('import-dropzone-title').textContent = '點擊選擇 .csv 檔案';
-    $('import-file-meta').textContent = '自動偵測 UTF-8 / Big5 編碼（不亂碼）';
+    $('import-file-meta').textContent = '支援 fuel_table.csv / maintain_table.csv（自動去除 BOM 並偵測編碼）';
     $('import-encoding-select').value = 'auto';
+    $('import-format-badge').classList.add('hidden');
+    $('import-scooter-hint').classList.add('hidden');
     $('import-section-row').classList.add('hidden');
     $('import-mapping-box').classList.add('hidden');
+    $('btn-import-next-1').disabled = true;
     $('btn-import-next-2').disabled = true;
-    $('import-skip-duplicates').checked = true;
     $('import-progress-box').classList.add('hidden');
     $('btn-import-confirm').disabled = false;
     $('btn-import-prev-3').disabled = false;
@@ -2894,6 +3012,7 @@
     var parsed = parseCsvText(sec.text);
     importState.headers = parsed.headers;
     importState.rows = parsed.rows;
+    importState.detectedFormat = detectScooterCsvFormat(parsed.headers, importState.importType);
     importState.mapping = autoMapCsvHeaders(parsed.headers, importState.importType);
 
     $('import-dropzone-title').textContent = importState.fileName || '已載入 CSV';
@@ -2902,8 +3021,26 @@
       ' ・ 欄位：' + parsed.headers.length +
       ' ・ 資料列：' + parsed.rows.length + ' 筆';
 
+    var badgeEl = $('import-format-badge');
+    var hintEl = $('import-scooter-hint');
+    if (importState.detectedFormat === 'scooter_fuel' && importState.importType === 'fuel') {
+      badgeEl.textContent = '✅ 已偵測機車小幫手 fuel_table.csv 格式，已自動套用智慧對應';
+      badgeEl.classList.remove('hidden');
+      hintEl.textContent = '智慧校正：liter 對應單價、volume 對應公升數（若偵測到對調或 volume 為空會自動修正反推）；category 油品自動簡化為 92/95/98/柴油。';
+      hintEl.classList.remove('hidden');
+    } else if (importState.detectedFormat === 'scooter_maintain' && importState.importType === 'expense') {
+      badgeEl.textContent = '✅ 已偵測機車小幫手 maintain_table.csv 格式，已自動套用類別歸類';
+      badgeEl.classList.remove('hidden');
+      hintEl.textContent = '自動歸類：停車費→停車/過路、洗車→改裝/美容、費用含保險→保險、含稅→稅金、其他費用→其他，其餘項目→保養；空里程補 0。';
+      hintEl.classList.remove('hidden');
+    } else {
+      badgeEl.classList.add('hidden');
+      hintEl.classList.add('hidden');
+    }
+
     if (!parsed.headers.length || !parsed.rows.length) {
       $('import-mapping-box').classList.add('hidden');
+      $('btn-import-next-1').disabled = true;
       $('btn-import-next-2').disabled = true;
       showToast('CSV 內未偵測到有效資料列，請確認編碼或區段', 'warn');
       return;
@@ -2911,6 +3048,7 @@
 
     renderImportMapping();
     $('import-mapping-box').classList.remove('hidden');
+    $('btn-import-next-1').disabled = false;
     $('btn-import-next-2').disabled = false;
   }
 
@@ -2943,9 +3081,7 @@
 
   function getImportTargets() {
     return importState.parsedRecords.filter(function (rec) {
-      if (rec.isInvalid) return false;
-      if (importState.skipDuplicates && rec.isDuplicate) return false;
-      return true;
+      return !rec.isInvalid && !rec.isDuplicate;
     });
   }
 
@@ -2960,9 +3096,13 @@
     $('imp-stat-dup').textContent = dupCount;
     $('imp-stat-invalid').textContent = invalidCount;
 
+    $('import-dup-rule-hint').textContent = importState.importType === 'fuel'
+      ? '防重複規則：後端與前端自動比對相同「車輛＋日期＋里程」，重複資料將自動略過並只重算一次油耗。'
+      : '防重複規則：後端與前端自動比對相同「車輛＋日期＋項目＋金額」，重複資料將自動略過。';
+
     var confirmBtn = $('btn-import-confirm');
     confirmBtn.disabled = readyCount === 0 || importState.isImporting;
-    confirmBtn.textContent = readyCount > 0 ? ('確認匯入 ' + readyCount + ' 筆') : '無可匯入資料';
+    confirmBtn.textContent = readyCount > 0 ? ('確認批次匯入 ' + readyCount + ' 筆') : '無可匯入的新資料';
 
     var wrap = $('import-preview-wrap');
     if (!all.length) {
@@ -2976,7 +3116,7 @@
     if (importState.importType === 'fuel') {
       wrap.innerHTML =
         '<table class="preview-table">' +
-        '<thead><tr><th>狀態</th><th>日期</th><th>里程</th><th>單價</th><th>公升</th><th>總金額</th><th>加滿</th></tr></thead>' +
+        '<thead><tr><th>狀態</th><th>日期</th><th>里程</th><th>油品</th><th>單價</th><th>公升數</th><th>總金額</th></tr></thead>' +
         '<tbody>' +
         previewRows.map(function (rec) {
           var d = rec.data;
@@ -2986,14 +3126,14 @@
               ? '<span class="dup-tag dup">重複</span>'
               : '<span class="dup-tag new">新增</span>';
           return (
-            '<tr class="' + (rec.isDuplicate && importState.skipDuplicates ? 'is-dup' : '') + '">' +
+            '<tr class="' + (rec.isDuplicate ? 'is-dup' : '') + '">' +
             '<td>' + badge + '</td>' +
             '<td>' + escapeHtml(d.date || '--') + '</td>' +
             '<td>' + (d.odometer !== '' ? formatNumber(d.odometer, 0) : '--') + '</td>' +
+            '<td>' + escapeHtml(d.fuelType || '--') + '</td>' +
             '<td>' + (d.unitPrice !== '' ? sym + formatNumber(d.unitPrice, 2) : '--') + '</td>' +
             '<td>' + (d.liters !== '' ? formatNumber(d.liters, 2) : '--') + '</td>' +
             '<td>' + (d.totalCost !== '' ? sym + formatNumber(d.totalCost, 0) : '--') + '</td>' +
-            '<td>' + escapeHtml(d.isFullTank) + '</td>' +
             '</tr>'
           );
         }).join('') +
@@ -3001,7 +3141,7 @@
     } else {
       wrap.innerHTML =
         '<table class="preview-table">' +
-        '<thead><tr><th>狀態</th><th>日期</th><th>里程</th><th>類別</th><th>項目</th><th>金額</th></tr></thead>' +
+        '<thead><tr><th>狀態</th><th>日期</th><th>里程</th><th>類別</th><th>項目</th><th>金額</th><th>店家</th></tr></thead>' +
         '<tbody>' +
         previewRows.map(function (rec) {
           var d = rec.data;
@@ -3011,13 +3151,14 @@
               ? '<span class="dup-tag dup">重複</span>'
               : '<span class="dup-tag new">新增</span>';
           return (
-            '<tr class="' + (rec.isDuplicate && importState.skipDuplicates ? 'is-dup' : '') + '">' +
+            '<tr class="' + (rec.isDuplicate ? 'is-dup' : '') + '">' +
             '<td>' + badge + '</td>' +
             '<td>' + escapeHtml(d.date || '--') + '</td>' +
-            '<td>' + (d.odometer !== '' ? formatNumber(d.odometer, 0) : '--') + '</td>' +
+            '<td>' + (d.odometer !== '' ? formatNumber(d.odometer, 0) : '0') + '</td>' +
             '<td>' + escapeHtml(d.category) + '</td>' +
             '<td>' + escapeHtml(d.item || '--') + '</td>' +
             '<td>' + sym + formatNumber(d.cost, 0) + '</td>' +
+            '<td>' + escapeHtml(d.shop || '--') + '</td>' +
             '</tr>'
           );
         }).join('') +
@@ -3132,52 +3273,80 @@
 
   function executeCsvImport() {
     if (importState.isImporting) return;
-    var targets = getImportTargets().map(function (r) { return r.data; });
-    if (!targets.length) {
-      showToast('目前沒有需要匯入的新資料', 'warn');
+    var allValid = importState.parsedRecords.filter(function (r) { return !r.isInvalid; });
+    if (!allValid.length) {
+      showToast('目前沒有可匯入的有效資料', 'warn');
       return;
     }
 
-    var total = targets.length;
-    var skippedDupCount = importState.skipDuplicates
-      ? importState.parsedRecords.filter(function (r) { return !r.isInvalid && r.isDuplicate; }).length
-      : 0;
+    var targets = getImportTargets().map(function (r) { return r.data; });
+    var localDupCount = allValid.length - targets.length;
+    if (!targets.length) {
+      showToast('所有資料皆已重複（略過重複 ' + localDupCount + ' 筆）', 'info');
+      return;
+    }
+
+    var vehicleId = importState.vehicleId;
+    var importType = importState.importType;
+    var recordedBy = storageGet(STORAGE_KEYS.NICKNAME) || '';
 
     importState.isImporting = true;
     $('btn-import-confirm').disabled = true;
     $('btn-import-prev-3').disabled = true;
     $('btn-import-close').disabled = true;
-    $('import-skip-duplicates').disabled = true;
-    updateImportProgress(0, total, '正在匯入 0 / ' + total + ' 筆...');
+    updateImportProgress(25, 100, '正在批次寫入 Google 試算表...');
 
-    runBatchedImportToBackend({
-      targets: targets,
-      vehicleId: importState.vehicleId,
-      importType: importState.importType,
-      onProgress: updateImportProgress
-    })
+    if (state.isDemo) {
+      targets.forEach(function (rec) {
+        var copy = Object.assign({}, rec);
+        copy.createdAt = new Date().toISOString();
+        if (importType === 'fuel') {
+          copy.logId = generateId('FUEL');
+          state.data.fuelLogs.push(copy);
+        } else {
+          copy.expId = generateId('EXP');
+          state.data.expenses.push(copy);
+        }
+      });
+      recalcLocalVehicleFuel(state.data, vehicleId);
+      saveDemoData();
+      state.selectedVehicleId = vehicleId;
+      storageSet(STORAGE_KEYS.SELECTED_VEHICLE, vehicleId);
+      updateImportProgress(100, 100, '匯入完成！');
+      importState.isImporting = false;
+      closeModals();
+      renderAll();
+      showToast('成功匯入 ' + targets.length + ' 筆、略過重複 ' + localDupCount + ' 筆', 'ok');
+      return;
+    }
+
+    // 呼叫專用高速批次 API：batchImportFuelLogs / batchImportExpenses（單次 setValues + 後端防重複 + 單次重算）
+    var actionName = importType === 'fuel' ? 'batchImportFuelLogs' : 'batchImportExpenses';
+    var apiPayload = importType === 'fuel'
+      ? { vehicleId: vehicleId, recordedBy: recordedBy, logs: targets }
+      : { vehicleId: vehicleId, recordedBy: recordedBy, expenses: targets };
+
+    gasPost(actionName, apiPayload)
       .then(function (res) {
-        importState.isImporting = false;
-        $('import-skip-duplicates').disabled = false;
-        closeModals();
-        if (res.isDemo) renderAll();
-        showToast(
-          '匯入完成！成功新增 ' + res.importedCount + ' 筆' +
-          (skippedDupCount ? '（略過重複 ' + skippedDupCount + ' 筆）' : '') +
-          (res.usedFallback || res.isDemo ? '' : '，已重算歷史油耗'),
-          'ok'
-        );
+        var added = Number(res.addedCount || 0);
+        var serverSkipped = Number(res.skippedCount || 0);
+        var totalSkipped = localDupCount + serverSkipped;
+        updateImportProgress(100, 100, '正在同步最新車庫資料...');
+        state.selectedVehicleId = vehicleId;
+        storageSet(STORAGE_KEYS.SELECTED_VEHICLE, vehicleId);
+        return syncFromServer(false).then(function () {
+          importState.isImporting = false;
+          closeModals();
+          showToast('成功匯入 ' + added + ' 筆、略過重複 ' + totalSkipped + ' 筆', 'ok');
+        });
       })
       .catch(function (err) {
-        var soFar = err.importedSoFar || 0;
         importState.isImporting = false;
         $('btn-import-confirm').disabled = false;
         $('btn-import-prev-3').disabled = false;
         $('btn-import-close').disabled = false;
-        $('import-skip-duplicates').disabled = false;
-        updateImportProgress(soFar, total, '匯入中斷：已寫入 ' + soFar + ' 筆（' + err.message + '）');
+        updateImportProgress(0, 100, '匯入失敗：' + err.message);
         showToast('匯入失敗：' + err.message, 'err');
-        if (soFar > 0) syncFromServer(false);
       });
   }
 
@@ -3204,6 +3373,10 @@
         showToast('請先選擇目標車輛', 'warn');
         return;
       }
+      if (!importState.rows.length) {
+        showToast('請先選擇 CSV 檔案', 'warn');
+        return;
+      }
       setImportStep(2);
     });
 
@@ -3211,6 +3384,18 @@
       var file = e.target.files && e.target.files[0];
       if (!file) return;
       importState.fileName = file.name;
+
+      // 依檔名自動切換加油 / 保養卡片
+      var lowerName = file.name.toLowerCase();
+      if (/maintain|service|expense/.test(lowerName)) {
+        importState.importType = 'expense';
+      } else if (/fuel|refuel/.test(lowerName)) {
+        importState.importType = 'fuel';
+      }
+      document.querySelectorAll('.import-type-card[data-import-type]').forEach(function (c) {
+        c.classList.toggle('active', c.dataset.importType === importState.importType);
+      });
+
       var reader = new FileReader();
       reader.onload = function (ev) {
         importState.rawBuffer = ev.target.result;
@@ -3265,11 +3450,6 @@
         return;
       }
       setImportStep(3);
-    });
-
-    $('import-skip-duplicates').addEventListener('change', function () {
-      importState.skipDuplicates = this.checked;
-      renderImportPreview();
     });
 
     $('btn-import-prev-3').addEventListener('click', function () { setImportStep(2); });
