@@ -1853,3 +1853,94 @@ select.input {
 .import-progress-box .progress-fill {
   background: var(--accent-amber);
 }
+
+/* ==================== 截圖 / JSON 批次匯入樣式 ==================== */
+.import-btn-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.prompt-guide-box {
+  padding: 12px;
+  border-radius: 13px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  font-size: 0.82rem;
+  color: var(--text-sub);
+}
+
+.prompt-guide-box ol {
+  margin-top: 6px;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.prompt-details {
+  margin-top: 10px;
+}
+
+.prompt-details summary {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--accent-cyan);
+  cursor: pointer;
+}
+
+.prompt-preview {
+  margin: 8px 0 0;
+  padding: 10px;
+  border-radius: 9px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.74rem;
+  line-height: 1.5;
+  color: var(--text-main);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 160px;
+  overflow-y: auto;
+}
+
+.json-textarea {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  min-height: 165px;
+  resize: vertical;
+}
+
+.preview-table-scroll {
+  max-height: 270px;
+  overflow-y: auto;
+}
+
+.preview-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+
+.btn-row-del {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  background: transparent;
+  color: var(--accent-red);
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 0;
+  transition: background-color 0.15s ease;
+}
+
+.btn-row-del:hover {
+  background: var(--accent-red-soft);
+}

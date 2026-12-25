@@ -1,5 +1,5 @@
 /* 車庫管家 Service Worker：靜態資源 Stale-While-Revalidate，GAS API 一律直連不快取 */
-const CACHE_NAME = 'garage-pwa-v2';
+const CACHE_NAME = 'garage-pwa-v3';
 const PRECACHE_URLS = [
   './',
   './styles.css',

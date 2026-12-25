@@ -1350,7 +1350,7 @@
   }
 
   function closeModals() {
-    if (importState && importState.isImporting) {
+    if ((importState && importState.isImporting) || (jsonImportState && jsonImportState.isImporting)) {
       showToast('正在匯入資料中，請稍候完成', 'warn');
       return;
     }
@@ -2287,10 +2287,12 @@
     });
 
     $('btn-export-json').addEventListener('click', exportBackupJson);
+    $('btn-open-json-import').addEventListener('click', openJsonImportModal);
     $('btn-open-csv-import').addEventListener('click', openImportModal);
 
-    // CSV 匯入精靈事件綁定
+    // 匯入精靈事件綁定
     bindImportEvents();
+    bindJsonImportEvents();
 
     $('btn-reset-local').addEventListener('click', function () {
       if (!confirm('確定要清除本機快取與 GAS 連線綁定嗎？（不會刪除 Google 試算表內的任何資料）')) return;
@@ -2832,7 +2834,7 @@
     importState.isImporting = false;
 
     populateVehicleSelect($('import-vehicle-id'), importState.vehicleId);
-    document.querySelectorAll('.import-type-card').forEach(function (card) {
+    document.querySelectorAll('.import-type-card[data-import-type]').forEach(function (card) {
       card.classList.toggle('active', card.dataset.importType === 'fuel');
     });
 
@@ -3031,64 +3033,50 @@
     $('import-progress-fill').style.width = pct + '%';
   }
 
-  function executeCsvImport() {
-    if (importState.isImporting) return;
-    var targets = getImportTargets().map(function (r) { return r.data; });
-    if (!targets.length) {
-      showToast('目前沒有需要匯入的新資料', 'warn');
-      return;
-    }
-
+  /**
+   * 共用批次匯入引擎（供 CSV 匯入與截圖/JSON 匯入共用）。
+   * - 展示模式：分批寫入本地並重算油耗。
+   * - 雲端模式：每批 40 筆呼叫 batchImport（最後一批觸發重算油耗）；若舊版 GAS 尚未支援則自動降級逐筆寫入。
+   */
+  function runBatchedImportToBackend(opts) {
+    var targets = opts.targets || [];
     var total = targets.length;
-    var skippedDupCount = importState.skipDuplicates
-      ? importState.parsedRecords.filter(function (r) { return !r.isInvalid && r.isDuplicate; }).length
-      : 0;
-    var vehicleId = importState.vehicleId;
-    var importType = importState.importType;
-
-    importState.isImporting = true;
-    $('btn-import-confirm').disabled = true;
-    $('btn-import-prev-3').disabled = true;
-    $('btn-import-close').disabled = true;
-    $('import-skip-duplicates').disabled = true;
-    updateImportProgress(0, total, '正在匯入 0 / ' + total + ' 筆...');
+    var vehicleId = opts.vehicleId;
+    var importType = opts.importType;
+    var onProgress = opts.onProgress || function () {};
 
     if (state.isDemo) {
-      var doneDemo = 0;
-      var stepDemo = function () {
-        var slice = targets.slice(doneDemo, doneDemo + IMPORT_BATCH_SIZE);
-        slice.forEach(function (rec) {
-          var copy = Object.assign({}, rec);
-          copy.createdAt = new Date().toISOString();
-          if (importType === 'fuel') {
-            copy.logId = generateId('FUEL');
-            state.data.fuelLogs.push(copy);
+      return new Promise(function (resolve) {
+        var doneDemo = 0;
+        var stepDemo = function () {
+          var slice = targets.slice(doneDemo, doneDemo + IMPORT_BATCH_SIZE);
+          slice.forEach(function (rec) {
+            var copy = Object.assign({}, rec);
+            copy.createdAt = new Date().toISOString();
+            if (importType === 'fuel') {
+              copy.logId = generateId('FUEL');
+              state.data.fuelLogs.push(copy);
+            } else {
+              copy.expId = generateId('EXP');
+              state.data.expenses.push(copy);
+            }
+          });
+          doneDemo += slice.length;
+          onProgress(doneDemo, total, '正在匯入 ' + doneDemo + ' / ' + total + ' 筆...');
+          if (doneDemo < total) {
+            setTimeout(stepDemo, 110);
           } else {
-            copy.expId = generateId('EXP');
-            state.data.expenses.push(copy);
+            recalcLocalVehicleFuel(state.data, vehicleId);
+            saveDemoData();
+            state.selectedVehicleId = vehicleId;
+            storageSet(STORAGE_KEYS.SELECTED_VEHICLE, vehicleId);
+            resolve({ importedCount: doneDemo, usedFallback: false, isDemo: true });
           }
-        });
-        doneDemo += slice.length;
-        updateImportProgress(doneDemo, total);
-        if (doneDemo < total) {
-          setTimeout(stepDemo, 120);
-        } else {
-          recalcLocalVehicleFuel(state.data, vehicleId);
-          saveDemoData();
-          state.selectedVehicleId = vehicleId;
-          storageSet(STORAGE_KEYS.SELECTED_VEHICLE, vehicleId);
-          importState.isImporting = false;
-          $('import-skip-duplicates').disabled = false;
-          closeModals();
-          renderAll();
-          showToast('匯入完成！新增 ' + total + ' 筆' + (skippedDupCount ? '（略過重複 ' + skippedDupCount + ' 筆）' : ''), 'ok');
-        }
-      };
-      stepDemo();
-      return;
+        };
+        stepDemo();
+      });
     }
 
-    // 雲端模式：優先使用高速批次 API（batchImport），若舊版 GAS 尚未支援則自動無縫降級為逐筆寫入
     var useFallbackSingle = false;
     var importedSoFar = 0;
 
@@ -3103,13 +3091,18 @@
         recalculate: isLast
       }).then(function () {
         importedSoFar += chunk.length;
-        updateImportProgress(importedSoFar, total, isLast ? '正在重算油耗與總里程...' : ('正在匯入 ' + importedSoFar + ' / ' + total + ' 筆...'));
+        onProgress(
+          importedSoFar,
+          total,
+          isLast ? '正在重算歷史油耗與總里程...' : ('正在匯入 ' + importedSoFar + ' / ' + total + ' 筆...')
+        );
         return runBatch(offset + chunk.length);
       }).catch(function (err) {
         if (offset === 0 && /batchImport/.test(String(err.message || ''))) {
           useFallbackSingle = true;
           return runSequential(0);
         }
+        err.importedSoFar = importedSoFar;
         throw err;
       });
     }
@@ -3119,38 +3112,72 @@
       var singleAction = importType === 'fuel' ? 'saveFuelLog' : 'saveExpense';
       return gasPost(singleAction, targets[index]).then(function () {
         importedSoFar++;
-        updateImportProgress(importedSoFar, total, '正在匯入 ' + importedSoFar + ' / ' + total + ' 筆（逐筆相容模式）...');
+        onProgress(importedSoFar, total, '正在匯入 ' + importedSoFar + ' / ' + total + ' 筆（逐筆相容模式）...');
         return runSequential(index + 1);
+      }).catch(function (err) {
+        err.importedSoFar = importedSoFar;
+        throw err;
       });
     }
 
-    runBatch(0)
-      .then(function () {
-        updateImportProgress(total, total, '正在同步最新油耗與統計...');
-        state.selectedVehicleId = vehicleId;
-        storageSet(STORAGE_KEYS.SELECTED_VEHICLE, vehicleId);
-        return syncFromServer(false);
-      })
-      .then(function () {
+    return runBatch(0).then(function () {
+      onProgress(total, total, '正在同步最新油耗與統計...');
+      state.selectedVehicleId = vehicleId;
+      storageSet(STORAGE_KEYS.SELECTED_VEHICLE, vehicleId);
+      return syncFromServer(false).then(function () {
+        return { importedCount: importedSoFar, usedFallback: useFallbackSingle, isDemo: false };
+      });
+    });
+  }
+
+  function executeCsvImport() {
+    if (importState.isImporting) return;
+    var targets = getImportTargets().map(function (r) { return r.data; });
+    if (!targets.length) {
+      showToast('目前沒有需要匯入的新資料', 'warn');
+      return;
+    }
+
+    var total = targets.length;
+    var skippedDupCount = importState.skipDuplicates
+      ? importState.parsedRecords.filter(function (r) { return !r.isInvalid && r.isDuplicate; }).length
+      : 0;
+
+    importState.isImporting = true;
+    $('btn-import-confirm').disabled = true;
+    $('btn-import-prev-3').disabled = true;
+    $('btn-import-close').disabled = true;
+    $('import-skip-duplicates').disabled = true;
+    updateImportProgress(0, total, '正在匯入 0 / ' + total + ' 筆...');
+
+    runBatchedImportToBackend({
+      targets: targets,
+      vehicleId: importState.vehicleId,
+      importType: importState.importType,
+      onProgress: updateImportProgress
+    })
+      .then(function (res) {
         importState.isImporting = false;
         $('import-skip-duplicates').disabled = false;
         closeModals();
+        if (res.isDemo) renderAll();
         showToast(
-          '匯入完成！成功新增 ' + importedSoFar + ' 筆' +
+          '匯入完成！成功新增 ' + res.importedCount + ' 筆' +
           (skippedDupCount ? '（略過重複 ' + skippedDupCount + ' 筆）' : '') +
-          (useFallbackSingle ? '' : '，已重算歷史油耗'),
+          (res.usedFallback || res.isDemo ? '' : '，已重算歷史油耗'),
           'ok'
         );
       })
       .catch(function (err) {
+        var soFar = err.importedSoFar || 0;
         importState.isImporting = false;
         $('btn-import-confirm').disabled = false;
         $('btn-import-prev-3').disabled = false;
         $('btn-import-close').disabled = false;
         $('import-skip-duplicates').disabled = false;
-        updateImportProgress(importedSoFar, total, '匯入中斷：已寫入 ' + importedSoFar + ' 筆（' + err.message + '）');
+        updateImportProgress(soFar, total, '匯入中斷：已寫入 ' + soFar + ' 筆（' + err.message + '）');
         showToast('匯入失敗：' + err.message, 'err');
-        if (importedSoFar > 0) syncFromServer(false);
+        if (soFar > 0) syncFromServer(false);
       });
   }
 
@@ -3159,10 +3186,10 @@
       importState.vehicleId = this.value;
     });
 
-    document.querySelectorAll('.import-type-card').forEach(function (card) {
+    document.querySelectorAll('.import-type-card[data-import-type]').forEach(function (card) {
       card.addEventListener('click', function () {
         importState.importType = card.dataset.importType;
-        document.querySelectorAll('.import-type-card').forEach(function (c) {
+        document.querySelectorAll('.import-type-card[data-import-type]').forEach(function (c) {
           c.classList.toggle('active', c === card);
         });
         if (importState.rawBuffer) {
@@ -3247,6 +3274,562 @@
 
     $('btn-import-prev-3').addEventListener('click', function () { setImportStep(2); });
     $('btn-import-confirm').addEventListener('click', executeCsvImport);
+  }
+
+  // ==================== 免付費搬家：截圖 / Gemini JSON 批次匯入 ====================
+  var jsonImportState = {
+    step: 1,
+    vehicleId: '',
+    importType: 'fuel',
+    parsedRecords: [],
+    skipDuplicates: true,
+    isImporting: false
+  };
+
+  function getGeminiPrompt(importType) {
+    if (importType === 'expense') {
+      return [
+        '請幫我辨識這幾張 App（Drivvo / 機車小幫手）的「保養／維修／支出」截圖，整理成一個純 JSON 陣列（array）。',
+        '規則：',
+        '1. 每筆物件只包含以下欄位：date, odometer, category, item, cost, shop, note',
+        '2. date 格式一律為 YYYY-MM-DD',
+        '3. odometer、cost 請填純數字（不要千分位逗號、幣別符號或單位；若截圖沒有里程則填 null）',
+        '4. category 只能填以下其中之一：保養、維修、稅金、保險、停車/過路、改裝/美容、其他',
+        '5. shop 或 note 若無資料請填 ""',
+        '6. 請只輸出 ```json ... ``` 程式碼區塊，不要附加其他說明文字。',
+        '',
+        '格式範例：',
+        '```json',
+        '[',
+        '  {',
+        '    "date": "2026-01-15",',
+        '    "odometer": 12500,',
+        '    "category": "保養",',
+        '    "item": "更換機油",',
+        '    "cost": 350,',
+        '    "shop": "",',
+        '    "note": ""',
+        '  }',
+        ']',
+        '```'
+      ].join('\n');
+    }
+
+    return [
+      '請幫我辨識這幾張 App（Drivvo / 機車小幫手）的「加油紀錄」截圖，整理成一個純 JSON 陣列（array）。',
+      '規則：',
+      '1. 每筆物件只包含以下欄位：date, odometer, unitPrice, liters, totalCost, isFullTank, note',
+      '2. date 格式一律為 YYYY-MM-DD',
+      '3. odometer、unitPrice、liters、totalCost 請填純數字（不要千分位逗號、幣別符號或單位；無法判斷填 null）',
+      '4. isFullTank 若為加滿填 "Y"，未加滿填 "N"（無法判斷預設 "Y"）',
+      '5. note 若無資料請填 ""',
+      '6. 請只輸出 ```json ... ``` 程式碼區塊，不要附加其他說明文字。',
+      '',
+      '格式範例：',
+      '```json',
+      '[',
+      '  {',
+      '    "date": "2026-01-15",',
+      '    "odometer": 12580,',
+      '    "unitPrice": 29.5,',
+      '    "liters": 4.25,',
+      '    "totalCost": 125,',
+      '    "isFullTank": "Y",',
+      '    "note": ""',
+      '  }',
+      ']',
+      '```'
+    ].join('\n');
+  }
+
+  function parseJsonLoose(candidate) {
+    var s = String(candidate || '').trim();
+    try {
+      return JSON.parse(s);
+    } catch (e) {
+      // 移除尾逗號與 JS 風格單行註解後再重試一次
+      var cleaned = s
+        .replace(/,\s*([}\]])/g, '$1')
+        .replace(/^\s*\/\/.*$/gm, '');
+      return JSON.parse(cleaned);
+    }
+  }
+
+  function unwrapJsonToArray(val) {
+    if (Array.isArray(val)) return val;
+    if (val && typeof val === 'object') {
+      var listKey = ['records', 'data', 'items', 'fuelLogs', 'expenses', 'logs'].find(function (k) {
+        return Array.isArray(val[k]);
+      });
+      if (listKey) return val[listKey];
+      return [val];
+    }
+    return [];
+  }
+
+  function extractBalancedBracketArray(text) {
+    var searchFrom = 0;
+    while (searchFrom < text.length) {
+      var start = text.indexOf('[', searchFrom);
+      if (start === -1) break;
+      var depth = 0;
+      var inStr = false;
+      var escaped = false;
+      var endIdx = -1;
+      for (var i = start; i < text.length; i++) {
+        var ch = text[i];
+        if (inStr) {
+          if (escaped) escaped = false;
+          else if (ch === '\\') escaped = true;
+          else if (ch === '"') inStr = false;
+        } else {
+          if (ch === '"') inStr = true;
+          else if (ch === '[') depth++;
+          else if (ch === ']') {
+            depth--;
+            if (depth === 0) {
+              endIdx = i;
+              break;
+            }
+          }
+        }
+      }
+      if (endIdx !== -1) {
+        var candidate = text.slice(start, endIdx + 1);
+        try {
+          var parsed = parseJsonLoose(candidate);
+          if (Array.isArray(parsed)) return parsed;
+        } catch (e) {
+          // 前面可能是說明文字內的方括號，繼續尋找下一個 [
+        }
+      }
+      searchFrom = start + 1;
+    }
+    return null;
+  }
+
+  /**
+   * 從 AI 回覆文字自動擷取 ```json ... ``` 區塊（支援多段合併）或最外層 [ ... ]。
+   */
+  function extractJsonArrayFromText(rawText) {
+    var text = String(rawText || '').trim();
+    if (!text) {
+      throw new Error('請先貼上 AI 回覆的 JSON 內容');
+    }
+
+    var fenceMatches = [];
+    var fenceRe = /```(?:json|javascript|js)?\s*([\s\S]*?)```/gi;
+    var m;
+    while ((m = fenceRe.exec(text)) !== null) {
+      if (m[1] && m[1].trim()) fenceMatches.push(m[1].trim());
+    }
+
+    if (fenceMatches.length > 0) {
+      var combined = [];
+      for (var i = 0; i < fenceMatches.length; i++) {
+        var block = fenceMatches[i];
+        var parsed = parseJsonLoose(block);
+        combined = combined.concat(unwrapJsonToArray(parsed));
+      }
+      if (combined.length > 0) return combined;
+    }
+
+    // 無程式碼區塊時，依序嘗試所有成對的 [ ... ] 陣列（跳過文字說明中的方括號）
+    var matchedArray = extractBalancedBracketArray(text);
+    if (matchedArray !== null) {
+      return unwrapJsonToArray(matchedArray);
+    }
+
+    // 最後 fallback：嘗試直接 parse 整段（支援單一物件或純 JSON）
+    var direct = parseJsonLoose(text);
+    var out = unwrapJsonToArray(direct);
+    if (out.length > 0) return out;
+    throw new Error('找不到有效的 JSON 陣列，請確認內容包含 [ ... ] 或 ```json ... ```');
+  }
+
+  function normalizeJsonImportRecords(rawItems) {
+    var type = jsonImportState.importType;
+    var vehicleId = jsonImportState.vehicleId;
+    var nickname = storageGet(STORAGE_KEYS.NICKNAME) || '';
+    var targetVeh = (state.data.vehicles || []).find(function (v) { return v.vehicleId === vehicleId; });
+    var defaultFuel = (targetVeh && targetVeh.fuelType) || '92';
+
+    var existingKeys = {};
+    if (type === 'fuel') {
+      (state.data.fuelLogs || []).forEach(function (l) {
+        if (l.vehicleId !== vehicleId) return;
+        existingKeys[makeDuplicateKey('fuel', vehicleId, l.date, l.odometer, '')] = true;
+      });
+    } else {
+      (state.data.expenses || []).forEach(function (ex) {
+        if (ex.vehicleId !== vehicleId) return;
+        existingKeys[makeDuplicateKey('expense', vehicleId, ex.date, ex.odometer, ex.item)] = true;
+      });
+    }
+
+    return rawItems.map(function (raw) {
+      var obj = raw && typeof raw === 'object' ? raw : {};
+      var dateStr = parseCsvDate(obj.date || obj.Date || '', 'DMY');
+      var odo = parseCsvNumber(obj.odometer !== undefined ? obj.odometer : obj.Odometer);
+      var note = String(obj.note !== undefined ? obj.note : (obj.notes || '')).trim();
+
+      if (type === 'fuel') {
+        var unitPrice = parseCsvNumber(obj.unitPrice !== undefined ? obj.unitPrice : obj.price);
+        var liters = parseCsvNumber(obj.liters !== undefined ? obj.liters : obj.volume);
+        var totalCost = parseCsvNumber(obj.totalCost !== undefined ? obj.totalCost : (obj.total !== undefined ? obj.total : obj.cost));
+
+        if (totalCost === null && unitPrice !== null && liters !== null) {
+          totalCost = round2(unitPrice * liters);
+        } else if (liters === null && totalCost !== null && unitPrice !== null && unitPrice > 0) {
+          liters = round2(totalCost / unitPrice);
+        } else if (unitPrice === null && totalCost !== null && liters !== null && liters > 0) {
+          unitPrice = round2(totalCost / liters);
+        }
+
+        var isFullTank = parseCsvBoolYN(obj.isFullTank !== undefined ? obj.isFullTank : obj.fullTank, 'Y');
+        var isMissedPrev = parseCsvBoolYN(obj.isMissedPrev, 'N');
+        var fuelType = normalizeFuelTypeValue(obj.fuelType, defaultFuel);
+        var isInvalid = !dateStr || odo === null || odo < 0;
+
+        return {
+          isInvalid: isInvalid,
+          isDuplicate: false,
+          reason: !dateStr ? '日期無效' : (odo === null || odo < 0 ? '里程無效' : ''),
+          data: {
+            vehicleId: vehicleId,
+            date: dateStr,
+            odometer: odo !== null ? round2(odo) : '',
+            fuelType: fuelType,
+            unitPrice: unitPrice !== null ? round2(unitPrice) : '',
+            liters: liters !== null ? round2(liters) : '',
+            totalCost: totalCost !== null ? round2(totalCost) : '',
+            isFullTank: isFullTank,
+            isMissedPrev: isMissedPrev,
+            recordedBy: nickname,
+            note: note
+          }
+        };
+      }
+
+      var rawItem = String(obj.item !== undefined ? obj.item : (obj.service || '')).trim();
+      var rawCat = String(obj.category || '').trim();
+      var category = inferExpenseCategory(rawCat, rawItem);
+      var itemName = rawItem || rawCat;
+      var cost = parseCsvNumber(obj.cost !== undefined ? obj.cost : obj.total);
+      var shop = String(obj.shop !== undefined ? obj.shop : (obj.place || '')).trim();
+      var isExpInvalid = !dateStr || !itemName;
+
+      return {
+        isInvalid: isExpInvalid,
+        isDuplicate: false,
+        reason: !dateStr ? '日期無效' : (!itemName ? '缺少項目' : ''),
+        data: {
+          vehicleId: vehicleId,
+          date: dateStr,
+          odometer: odo !== null && odo >= 0 ? round2(odo) : '',
+          category: category,
+          item: itemName,
+          cost: cost !== null && cost >= 0 ? round2(cost) : 0,
+          shop: shop,
+          recordedBy: nickname,
+          note: note
+        }
+      };
+    });
+  }
+
+  function refreshJsonDuplicateFlags() {
+    var type = jsonImportState.importType;
+    var vehicleId = jsonImportState.vehicleId;
+    var existingKeys = {};
+    if (type === 'fuel') {
+      (state.data.fuelLogs || []).forEach(function (l) {
+        if (l.vehicleId !== vehicleId) return;
+        existingKeys[makeDuplicateKey('fuel', vehicleId, l.date, l.odometer, '')] = true;
+      });
+    } else {
+      (state.data.expenses || []).forEach(function (ex) {
+        if (ex.vehicleId !== vehicleId) return;
+        existingKeys[makeDuplicateKey('expense', vehicleId, ex.date, ex.odometer, ex.item)] = true;
+      });
+    }
+
+    var seen = {};
+    jsonImportState.parsedRecords.forEach(function (rec) {
+      if (rec.isInvalid) {
+        rec.isDuplicate = false;
+        return;
+      }
+      var key = makeDuplicateKey(type, vehicleId, rec.data.date, rec.data.odometer, rec.data.item);
+      rec.isDuplicate = Boolean(existingKeys[key]) || Boolean(seen[key]);
+      seen[key] = true;
+    });
+  }
+
+  function getJsonImportTargets() {
+    return jsonImportState.parsedRecords.filter(function (rec) {
+      if (rec.isInvalid) return false;
+      if (jsonImportState.skipDuplicates && rec.isDuplicate) return false;
+      return true;
+    });
+  }
+
+  function setJsonImportStep(stepNum) {
+    jsonImportState.step = stepNum;
+    document.querySelectorAll('#json-wizard-steps .wizard-step').forEach(function (el) {
+      var s = Number(el.dataset.jstep);
+      el.classList.toggle('active', s === stepNum);
+      el.classList.toggle('done', s < stepNum);
+    });
+    for (var i = 1; i <= 3; i++) {
+      $('json-step-' + i).classList.toggle('active', i === stepNum);
+    }
+    if (stepNum === 2) {
+      $('gemini-prompt-preview').textContent = getGeminiPrompt(jsonImportState.importType);
+      $('json-parse-error').classList.add('hidden');
+    } else if (stepNum === 3) {
+      refreshJsonDuplicateFlags();
+      renderJsonPreview();
+    }
+  }
+
+  function openJsonImportModal() {
+    var vehicles = state.data.vehicles || [];
+    if (!vehicles.length) {
+      showToast('請先新增至少一台車輛再匯入資料', 'warn');
+      return;
+    }
+
+    jsonImportState.step = 1;
+    jsonImportState.vehicleId = state.selectedVehicleId || vehicles[0].vehicleId;
+    jsonImportState.importType = 'fuel';
+    jsonImportState.parsedRecords = [];
+    jsonImportState.skipDuplicates = true;
+    jsonImportState.isImporting = false;
+
+    populateVehicleSelect($('json-import-vehicle-id'), jsonImportState.vehicleId);
+    document.querySelectorAll('.import-type-card[data-json-import-type]').forEach(function (card) {
+      card.classList.toggle('active', card.dataset.jsonImportType === 'fuel');
+    });
+
+    $('json-import-textarea').value = '';
+    $('json-parse-error').classList.add('hidden');
+    $('json-skip-duplicates').checked = true;
+    $('json-skip-duplicates').disabled = false;
+    $('json-progress-box').classList.add('hidden');
+    $('btn-json-confirm').disabled = false;
+    $('btn-json-prev-3').disabled = false;
+    $('btn-json-close').disabled = false;
+
+    setJsonImportStep(1);
+    openModal('modal-json-import');
+  }
+
+  function renderJsonPreview() {
+    refreshJsonDuplicateFlags();
+    var all = jsonImportState.parsedRecords;
+    var dupCount = all.filter(function (r) { return !r.isInvalid && r.isDuplicate; }).length;
+    var invalidCount = all.filter(function (r) { return r.isInvalid; }).length;
+    var readyCount = getJsonImportTargets().length;
+
+    $('jimp-stat-total').textContent = all.length;
+    $('jimp-stat-ready').textContent = readyCount;
+    $('jimp-stat-dup').textContent = dupCount;
+    $('jimp-stat-invalid').textContent = invalidCount;
+
+    var confirmBtn = $('btn-json-confirm');
+    confirmBtn.disabled = readyCount === 0 || jsonImportState.isImporting;
+    confirmBtn.textContent = readyCount > 0 ? ('確認匯入 ' + readyCount + ' 筆') : '無可匯入資料';
+
+    var wrap = $('json-preview-wrap');
+    if (!all.length) {
+      wrap.innerHTML = '<div style="padding:14px;text-align:center;color:var(--text-muted);font-size:0.82rem">沒有剩餘的預覽資料，請返回上一步重新貼上</div>';
+      return;
+    }
+
+    var sym = getCurrencySymbol();
+    if (jsonImportState.importType === 'fuel') {
+      wrap.innerHTML =
+        '<table class="preview-table">' +
+        '<thead><tr><th>狀態</th><th>日期</th><th>里程</th><th>單價</th><th>公升</th><th>總金額</th><th>加滿</th><th>移除</th></tr></thead>' +
+        '<tbody>' +
+        all.map(function (rec, idx) {
+          var d = rec.data;
+          var badge = rec.isInvalid
+            ? '<span class="dup-tag invalid">' + escapeHtml(rec.reason || '無效') + '</span>'
+            : rec.isDuplicate
+              ? '<span class="dup-tag dup">重複</span>'
+              : '<span class="dup-tag new">新增</span>';
+          return (
+            '<tr class="' + (rec.isDuplicate && jsonImportState.skipDuplicates ? 'is-dup' : '') + '">' +
+            '<td>' + badge + '</td>' +
+            '<td>' + escapeHtml(d.date || '--') + '</td>' +
+            '<td>' + (d.odometer !== '' ? formatNumber(d.odometer, 0) : '--') + '</td>' +
+            '<td>' + (d.unitPrice !== '' ? sym + formatNumber(d.unitPrice, 2) : '--') + '</td>' +
+            '<td>' + (d.liters !== '' ? formatNumber(d.liters, 2) : '--') + '</td>' +
+            '<td>' + (d.totalCost !== '' ? sym + formatNumber(d.totalCost, 0) : '--') + '</td>' +
+            '<td>' + escapeHtml(d.isFullTank) + '</td>' +
+            '<td><button type="button" class="btn-row-del" data-json-remove-idx="' + idx + '" aria-label="刪除此列" title="刪除此列">✕</button></td>' +
+            '</tr>'
+          );
+        }).join('') +
+        '</tbody></table>';
+    } else {
+      wrap.innerHTML =
+        '<table class="preview-table">' +
+        '<thead><tr><th>狀態</th><th>日期</th><th>里程</th><th>類別</th><th>項目</th><th>金額</th><th>移除</th></tr></thead>' +
+        '<tbody>' +
+        all.map(function (rec, idx) {
+          var d = rec.data;
+          var badge = rec.isInvalid
+            ? '<span class="dup-tag invalid">' + escapeHtml(rec.reason || '無效') + '</span>'
+            : rec.isDuplicate
+              ? '<span class="dup-tag dup">重複</span>'
+              : '<span class="dup-tag new">新增</span>';
+          return (
+            '<tr class="' + (rec.isDuplicate && jsonImportState.skipDuplicates ? 'is-dup' : '') + '">' +
+            '<td>' + badge + '</td>' +
+            '<td>' + escapeHtml(d.date || '--') + '</td>' +
+            '<td>' + (d.odometer !== '' ? formatNumber(d.odometer, 0) : '--') + '</td>' +
+            '<td>' + escapeHtml(d.category) + '</td>' +
+            '<td>' + escapeHtml(d.item || '--') + '</td>' +
+            '<td>' + sym + formatNumber(d.cost, 0) + '</td>' +
+            '<td><button type="button" class="btn-row-del" data-json-remove-idx="' + idx + '" aria-label="刪除此列" title="刪除此列">✕</button></td>' +
+            '</tr>'
+          );
+        }).join('') +
+        '</tbody></table>';
+    }
+  }
+
+  function updateJsonProgress(done, total, labelText) {
+    var pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
+    $('json-progress-box').classList.remove('hidden');
+    $('json-progress-text').textContent = labelText || ('正在匯入 ' + done + ' / ' + total + ' 筆...');
+    $('json-progress-pct').textContent = pct + '%';
+    $('json-progress-fill').style.width = pct + '%';
+  }
+
+  function executeJsonImport() {
+    if (jsonImportState.isImporting) return;
+    var targets = getJsonImportTargets().map(function (r) { return r.data; });
+    if (!targets.length) {
+      showToast('目前沒有需要匯入的新資料', 'warn');
+      return;
+    }
+
+    var total = targets.length;
+    var skippedDupCount = jsonImportState.skipDuplicates
+      ? jsonImportState.parsedRecords.filter(function (r) { return !r.isInvalid && r.isDuplicate; }).length
+      : 0;
+
+    jsonImportState.isImporting = true;
+    $('btn-json-confirm').disabled = true;
+    $('btn-json-prev-3').disabled = true;
+    $('btn-json-close').disabled = true;
+    $('json-skip-duplicates').disabled = true;
+    updateJsonProgress(0, total, '正在匯入 0 / ' + total + ' 筆...');
+
+    runBatchedImportToBackend({
+      targets: targets,
+      vehicleId: jsonImportState.vehicleId,
+      importType: jsonImportState.importType,
+      onProgress: updateJsonProgress
+    })
+      .then(function (res) {
+        jsonImportState.isImporting = false;
+        $('json-skip-duplicates').disabled = false;
+        closeModals();
+        if (res.isDemo) renderAll();
+        showToast(
+          '匯入完成！成功新增 ' + res.importedCount + ' 筆' +
+          (skippedDupCount ? '（略過重複 ' + skippedDupCount + ' 筆）' : '') +
+          (res.usedFallback || res.isDemo ? '' : '，已重算歷史油耗'),
+          'ok'
+        );
+      })
+      .catch(function (err) {
+        var soFar = err.importedSoFar || 0;
+        jsonImportState.isImporting = false;
+        $('btn-json-confirm').disabled = false;
+        $('btn-json-prev-3').disabled = false;
+        $('btn-json-close').disabled = false;
+        $('json-skip-duplicates').disabled = false;
+        updateJsonProgress(soFar, total, '匯入中斷：已寫入 ' + soFar + ' 筆（' + err.message + '）');
+        showToast('匯入失敗：' + err.message, 'err');
+        if (soFar > 0) syncFromServer(false);
+      });
+  }
+
+  function bindJsonImportEvents() {
+    $('json-import-vehicle-id').addEventListener('change', function () {
+      jsonImportState.vehicleId = this.value;
+    });
+
+    document.querySelectorAll('.import-type-card[data-json-import-type]').forEach(function (card) {
+      card.addEventListener('click', function () {
+        jsonImportState.importType = card.dataset.jsonImportType;
+        document.querySelectorAll('.import-type-card[data-json-import-type]').forEach(function (c) {
+          c.classList.toggle('active', c === card);
+        });
+      });
+    });
+
+    $('btn-json-next-1').addEventListener('click', function () {
+      jsonImportState.vehicleId = $('json-import-vehicle-id').value;
+      if (!jsonImportState.vehicleId) {
+        showToast('請先選擇目標車輛', 'warn');
+        return;
+      }
+      setJsonImportStep(2);
+    });
+
+    $('btn-copy-gemini-prompt').addEventListener('click', function () {
+      var prompt = getGeminiPrompt(jsonImportState.importType);
+      copyText(prompt, '已複製指令！請連同 Drivvo 截圖一起貼給 Gemini');
+    });
+
+    $('btn-json-clear').addEventListener('click', function () {
+      $('json-import-textarea').value = '';
+      $('json-parse-error').classList.add('hidden');
+    });
+
+    $('btn-json-prev-2').addEventListener('click', function () { setJsonImportStep(1); });
+
+    $('btn-json-next-2').addEventListener('click', function () {
+      var errEl = $('json-parse-error');
+      errEl.classList.add('hidden');
+      var rawText = $('json-import-textarea').value;
+      try {
+        var rawItems = extractJsonArrayFromText(rawText);
+        if (!rawItems.length) {
+          throw new Error('解析結果為空陣列，請確認貼上的 JSON 內容');
+        }
+        jsonImportState.parsedRecords = normalizeJsonImportRecords(rawItems);
+        setJsonImportStep(3);
+      } catch (err) {
+        errEl.textContent = '解析失敗：' + err.message;
+        errEl.classList.remove('hidden');
+      }
+    });
+
+    $('json-skip-duplicates').addEventListener('change', function () {
+      jsonImportState.skipDuplicates = this.checked;
+      renderJsonPreview();
+    });
+
+    $('json-preview-wrap').addEventListener('click', function (e) {
+      var btn = e.target.closest('[data-json-remove-idx]');
+      if (!btn || jsonImportState.isImporting) return;
+      var idx = Number(btn.dataset.jsonRemoveIdx);
+      if (idx >= 0 && idx < jsonImportState.parsedRecords.length) {
+        jsonImportState.parsedRecords.splice(idx, 1);
+        renderJsonPreview();
+      }
+    });
+
+    $('btn-json-prev-3').addEventListener('click', function () { setJsonImportStep(2); });
+    $('btn-json-confirm').addEventListener('click', executeJsonImport);
   }
 
   function enterDemoMode() {
